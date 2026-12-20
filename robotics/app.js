@@ -1,0 +1,5216 @@
+// ============================================================================
+// ROBOTICS HUB CLIENT LOGIC (2FA, FIELD MAP, FTCSCOUT 2026, CHAT POLLS,
+// CAPTAIN/PUBLIC FEEDS, AND CUSTOM PIT WIDGET LAYOUT MAKER)
+// File: robotics/app.js
+// ============================================================================
+
+const OFFLINE_QUEUE_KEY = 'ftc_17034_d1_scouting_queue_v3';
+const SESSION_TOKEN_KEY = 'ftc_17034_session_token_v3';
+const PIT_LAYOUT_KEY_PREFIX = 'ftc_17034_pit_layout_v1';
+const PIT_STATE_KEY_PREFIX = 'ftc_17034_pit_state_v1';
+
+const ALL_HUB_TABS = ['dashboard', 'scouting', 'fieldmap', 'ftcscout', 'chat', 'feeds', 'pitlayout', 'notebooks', 'portfolios', 'requisitions', 'teamcode', 'widgets', 'agent', 'calendar', 'appstore', 'settings'];
+
+const REACTION_DEFS = [
+    { code: 'CHECK', label: 'ACK' },
+    { code: 'FIRE', label: 'HYP' },
+    { code: 'WRENCH', label: 'PIT' },
+    { code: 'BOLT', label: 'PWR' },
+    { code: 'EYES', label: 'SPY' }
+];
+
+// Pit menu starts blank so each team builds their own layout from scratch.
+const DEFAULT_PIT_WIDGETS = [];
+
+const DEFAULT_PIT_BATTERIES = [];
+
+const DEFAULT_PIT_CHECKLIST = [];
+
+const hubState = {
+    user: null,
+    roster: [],
+    authMode: 'login',
+    pendingChallengeToken: null,
+    activeTab: 'dashboard',
+    activeChannel: '#general',
+    channels: [],
+    cachedMessages: [],
+    cachedCaptainFeed: [],
+    cachedPublicFeed: [],
+    cachedScoutingLogs: [],
+    replyTarget: null,
+    chatPollTimer: null,
+    pendingDeleteMsgId: null,
+    scout: {
+        autoLeave: false,
+        autoPark: false,
+        autoHiveTips: 0,
+        autoCells: 0,
+        teleHiveTips: 0,
+        teleCells: 0,
+        teleGarden: 0,
+        endFlowers: 0,
+        endNectar: 0,
+        endPark: false,
+        outcome: 'WIN'
+    },
+    field: {
+        tool: 'auto',
+        flipped: false,
+        strokes: [],
+        waypoints: [],
+        activeStroke: null,
+        initialized: false
+    },
+    pit: {
+        kiosk: false,
+        widgets: [],
+        timerSeconds: 150,
+        timerRunning: false,
+        timerInterval: null,
+        batteries: [],
+        checklist: []
+    },
+    notebooks: {
+        entries: [],
+        selectedId: null,
+        editingId: null,
+        editingRevision: null,
+        category: 'ALL',
+        search: '',
+        searchTimer: null
+    },
+    portfolios: {
+        decks: [],
+        activeDeckId: null,
+        activeSlideIdx: 0,
+        presenterOpen: false,
+        presenterStartedAt: 0,
+        presenterTimer: null,
+        undoStack: [],
+        redoStack: [],
+        dirty: false
+    },
+    requisitions: {
+        items: [],
+        summary: { committed_cents: 0, requested_cents: 0, approved_cents: 0, received_cents: 0, draft_cents: 0 },
+        statusFilter: 'ALL',
+        editingId: null
+    },
+    agent: {
+        configured: false,
+        model: 'openai/gpt-oss-120b',
+        tasks: []
+    }
+};
+
+function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function formatLocalTime(rawTimestamp) {
+    if (!rawTimestamp) return '';
+    const str = String(rawTimestamp).trim();
+    const iso = str.includes('T') ? str : (str.replace(' ', 'T') + 'Z');
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function showHubToast(message, isWarning = false) {
+    const container = document.getElementById('hub-toast-container');
+    if (!container) return;
+
+    const el = document.createElement('div');
+    el.className = 'liquid-glass px-4 py-2.5 font-mono-tech text-xs font-bold pointer-events-auto flex items-center gap-2 ' +
+        (isWarning ? 'border-amber-400/70 text-amber-200' : 'border-emerald-400/70 text-emerald-100');
+    el.innerHTML = '<span>' + (isWarning ? '!' : 'OK') + '</span><span>' + escapeHtml(message) + '</span>';
+    container.appendChild(el);
+
+    setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transition = 'opacity 240ms ease';
+        setTimeout(() => el.remove(), 250);
+    }, 3200);
+}
+
+function getAuthHeaders(includeJson = false) {
+    const headers = {};
+    if (includeJson) headers['Content-Type'] = 'application/json';
+    try {
+        const token = sessionStorage.getItem(SESSION_TOKEN_KEY);
+        if (token) headers['X-Session-Token'] = token;
+        if (hubState.user && hubState.user.group_id) {
+            headers['X-Group-Id'] = String(hubState.user.group_id).trim().toUpperCase();
+        }
+    } catch {
+        // Ignore storage restrictions
+    }
+    return headers;
+}
+
+function updateUserHeaderBadges() {
+    const subEl = document.getElementById('auth-user-subtitle');
+    const badgeEl = document.getElementById('user-badge-pill');
+    const groupTagEl = document.getElementById('chat-group-tag');
+
+    if (hubState.user) {
+        const summary = 'GRP ' + hubState.user.group_id + ' // @' + hubState.user.username + ' (' + hubState.user.role + ')';
+        if (subEl) subEl.textContent = summary;
+        if (badgeEl) badgeEl.textContent = summary;
+        if (groupTagEl) groupTagEl.textContent = 'GRP ' + hubState.user.group_id;
+    } else {
+        if (subEl) subEl.textContent = '2FA Operator sign-in required';
+        if (badgeEl) badgeEl.textContent = 'NOT SIGNED IN';
+        if (groupTagEl) groupTagEl.textContent = 'GRP';
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 1. 2FA OPERATOR LOGIN & GROUP-ISOLATED REGISTRATION
+// ----------------------------------------------------------------------------
+function setAuthModalMode(mode) {
+    hubState.authMode = mode === 'register' ? 'register' : 'login';
+    hubState.pendingChallengeToken = null;
+
+    const titleEl = document.getElementById('auth-modal-title');
+    const subEl = document.getElementById('auth-modal-subtitle');
+    const submitBtn = document.getElementById('btn-complete-onboarding');
+    const loginTab = document.getElementById('auth-mode-login');
+    const regTab = document.getElementById('auth-mode-register');
+    const secondWrap = document.getElementById('register-second-password-wrap');
+    const secondInput = document.getElementById('onboarding-register-second-password');
+    const step1Form = document.getElementById('auth-step1-form');
+    const step2Form = document.getElementById('auth-step2-form');
+    const modeTabs = document.getElementById('auth-mode-tabs');
+    const errBox = document.getElementById('onboarding-error');
+
+    if (errBox) errBox.classList.add('hidden');
+    if (modeTabs) modeTabs.classList.remove('hidden');
+    if (step1Form) step1Form.classList.remove('hidden');
+    if (step2Form) step2Form.classList.add('hidden');
+
+    if (hubState.authMode === 'register') {
+        if (titleEl) titleEl.textContent = 'Create 2FA Group Account';
+        if (subEl) subEl.textContent = 'Register inside your Group/Team Code with a Primary Password and a separate 2FA Second Security Password.';
+        if (submitBtn) submitBtn.textContent = 'Create 2FA Account & Enter Hub ->';
+        if (secondWrap) secondWrap.classList.remove('hidden');
+        if (secondInput) secondInput.required = true;
+        setButtonActiveNeon(regTab, true);
+        setButtonActiveNeon(loginTab, false);
+    } else {
+        if (titleEl) titleEl.textContent = 'Operator Sign In (Step 1 of 2)';
+        if (subEl) subEl.textContent = 'Enter your Group Code, Username, and Primary Password. Step 2 verifies your 2FA Security Password.';
+        if (submitBtn) submitBtn.textContent = 'Continue to 2FA Verification ->';
+        if (secondWrap) secondWrap.classList.add('hidden');
+        if (secondInput) secondInput.required = false;
+        setButtonActiveNeon(loginTab, true);
+        setButtonActiveNeon(regTab, false);
+    }
+}
+
+function cancel2FAStep() {
+    hubState.pendingChallengeToken = null;
+    const pass2 = document.getElementById('onboarding-2fa-password-input');
+    if (pass2) pass2.value = '';
+    setAuthModalMode('login');
+}
+
+async function initOperatorAuth() {
+    const showAuthModalWithError = (message) => {
+        updateUserHeaderBadges();
+        setAuthModalMode('login');
+        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        const errBox = document.getElementById('onboarding-error');
+        if (errBox && message) {
+            errBox.textContent = message;
+            errBox.classList.remove('hidden');
+        }
+    };
+
+    try {
+        const res = await fetch('/api/me', {
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        const contentType = res.headers.get('Content-Type') || '';
+        const data = contentType.includes('application/json') ? await res.json() : null;
+
+        if (res.ok && data && data.authenticated && data.registered && data.user) {
+            hubState.user = data.user;
+            hubState.roster = Array.isArray(data.roster) ? data.roster : [];
+            updateUserHeaderBadges();
+            document.getElementById('onboarding-modal')?.classList.add('hidden');
+
+            loadPitLayoutState();
+            renderGroupRoster();
+            await Promise.all([
+                loadScoutingLogs(),
+                loadChannelMessages(false),
+                loadCaptainAndPublicFeeds(false)
+            ]);
+            renderPitWidgets();
+            await flushOfflineQueue(true);
+            startChatPolling();
+            return;
+        }
+
+        if (!res.ok) {
+            const msg = data?.error ||
+                `Auth API unavailable (HTTP ${res.status}). Check Cloudflare Pages Functions, D1 binding "DB", and secrets.`;
+            updateNetworkStatusUI(false);
+            showAuthModalWithError(msg);
+            return;
+        }
+
+        if (!data) {
+            updateNetworkStatusUI(false);
+            showAuthModalWithError('Auth API returned non-JSON. Make sure /api/me is handled by Cloudflare Pages Functions.');
+            return;
+        }
+
+        updateUserHeaderBadges();
+        setAuthModalMode('login');
+        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+    } catch {
+        const subEl = document.getElementById('auth-user-subtitle');
+        if (subEl) subEl.textContent = 'Offline mode: Unable to reach /api/me';
+        updateNetworkStatusUI(false);
+        showAuthModalWithError('Offline mode: Unable to reach /api/me. Verify your connection or Cloudflare Pages deployment.');
+    }
+}
+
+function logoutOperatorSession() {
+    let existingToken = null;
+    try {
+        existingToken = sessionStorage.getItem(SESSION_TOKEN_KEY) || localStorage.getItem(SESSION_TOKEN_KEY);
+        sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        localStorage.removeItem(SESSION_TOKEN_KEY);
+    } catch {
+        // Ignore
+    }
+    if (existingToken) {
+        // Best-effort server-side revocation of the DB session token.
+        fetch('/api/me', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Session-Token': existingToken
+            },
+            credentials: 'same-origin',
+            body: JSON.stringify({ step: 'logout' })
+        }).catch(() => {});
+    }
+    hubState.user = null;
+    hubState.roster = [];
+    hubState.pendingChallengeToken = null;
+    hubState.activeChannel = '#general';
+    hubState.replyTarget = null;
+    if (hubState.chatPollTimer) clearInterval(hubState.chatPollTimer);
+
+    updateUserHeaderBadges();
+
+    const pass1 = document.getElementById('onboarding-password-input');
+    const pass2 = document.getElementById('onboarding-2fa-password-input');
+    const regPass2 = document.getElementById('onboarding-register-second-password');
+    if (pass1) pass1.value = '';
+    if (pass2) pass2.value = '';
+    if (regPass2) regPass2.value = '';
+
+    setAuthModalMode('login');
+    document.getElementById('onboarding-modal')?.classList.remove('hidden');
+}
+
+async function submitOperatorAuthStep1(event) {
+    event.preventDefault();
+    const groupInput = document.getElementById('onboarding-group-input');
+    const userInput = document.getElementById('onboarding-username-input');
+    const passInput = document.getElementById('onboarding-password-input');
+    const regSecondInput = document.getElementById('onboarding-register-second-password');
+    const errBox = document.getElementById('onboarding-error');
+    const btn = document.getElementById('btn-complete-onboarding');
+
+    const groupId = String(groupInput?.value || '').trim().toUpperCase();
+    const username = String(userInput?.value || '').trim();
+    const password = String(passInput?.value || '').trim();
+    const secondPassword = String(regSecondInput?.value || '').trim();
+
+    const groupCodeInput = document.getElementById('onboarding-group-code-input');
+    const groupCode = String(groupCodeInput?.value || '').trim();
+
+    if (errBox) errBox.classList.add('hidden');
+    if (btn) btn.disabled = true;
+
+    try {
+        const payload = hubState.authMode === 'register'
+            ? { step: 'register', groupId, username, password, secondPassword, groupCode }
+            : { step: 'login_step1', groupId, username, password };
+
+        const res = await fetch('/api/me', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+        });
+        const contentType = res.headers.get('Content-Type') || '';
+        const data = contentType.includes('application/json') ? await res.json() : null;
+
+        if (!res.ok) {
+            if (errBox) {
+                errBox.textContent = data?.error || `Authentication failed (HTTP ${res.status}).`;
+                errBox.classList.remove('hidden');
+            }
+            return;
+        }
+        if (!data) {
+            if (errBox) {
+                errBox.textContent = 'Auth API returned a non-JSON response. Check Cloudflare Pages Functions.';
+                errBox.classList.remove('hidden');
+            }
+            return;
+        }
+
+        if (data.authenticated && data.token && data.user) {
+            await finalizeAuthenticatedSession(data.user, data.token, '2FA Account created! Welcome @' + data.user.username);
+            return;
+        }
+
+        if (data.requires2FA && data.challengeToken) {
+            hubState.pendingChallengeToken = data.challengeToken;
+            document.getElementById('auth-mode-tabs')?.classList.add('hidden');
+            document.getElementById('auth-step1-form')?.classList.add('hidden');
+            document.getElementById('auth-step2-form')?.classList.remove('hidden');
+
+            const titleEl = document.getElementById('auth-modal-title');
+            const subEl = document.getElementById('auth-modal-subtitle');
+            const bannerEl = document.getElementById('auth-2fa-identity-banner');
+            const labelEl = document.getElementById('onboarding-2fa-label');
+
+            if (titleEl) titleEl.textContent = '2FA Verification (Step 2 of 2)';
+            if (bannerEl) bannerEl.textContent = 'Group ' + data.groupId + ' // @' + data.username;
+
+            if (data.needs2FAEnrollment) {
+                if (subEl) subEl.textContent = 'Set a new 2FA Second Security Password to upgrade your account security.';
+                if (labelEl) labelEl.textContent = 'CREATE YOUR 2FA SECOND SECURITY PASSWORD';
+            } else {
+                if (subEl) subEl.textContent = 'Enter your 2FA Second Security Password to unlock your Group Hub.';
+                if (labelEl) labelEl.textContent = '2FA SECOND SECURITY PASSWORD';
+            }
+
+            const pass2Input = document.getElementById('onboarding-2fa-password-input');
+            if (pass2Input) {
+                pass2Input.value = '';
+                pass2Input.focus();
+            }
+        }
+    } catch {
+        if (errBox) {
+            errBox.textContent = 'Network error while connecting to D1.';
+            errBox.classList.remove('hidden');
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function submitOperatorAuthStep2(event) {
+    event.preventDefault();
+    const pass2Input = document.getElementById('onboarding-2fa-password-input');
+    const errBox = document.getElementById('onboarding-error');
+    const btn = document.getElementById('btn-verify-2fa');
+
+    const secondPassword = String(pass2Input?.value || '').trim();
+    if (!hubState.pendingChallengeToken) {
+        cancel2FAStep();
+        return;
+    }
+
+    if (errBox) errBox.classList.add('hidden');
+    if (btn) btn.disabled = true;
+
+    try {
+        const res = await fetch('/api/me', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                step: 'login_step2',
+                challengeToken: hubState.pendingChallengeToken,
+                secondPassword
+            })
+        });
+        const contentType = res.headers.get('Content-Type') || '';
+        const data = contentType.includes('application/json') ? await res.json() : null;
+
+        if (!res.ok) {
+            if (errBox) {
+                errBox.textContent = data?.error || `2FA verification failed (HTTP ${res.status}).`;
+                errBox.classList.remove('hidden');
+            }
+            return;
+        }
+        if (!data) {
+            if (errBox) {
+                errBox.textContent = 'Auth API returned a non-JSON response. Check Cloudflare Pages Functions.';
+                errBox.classList.remove('hidden');
+            }
+            return;
+        }
+
+        if (data.authenticated && data.token && data.user) {
+            hubState.pendingChallengeToken = null;
+            await finalizeAuthenticatedSession(
+                data.user,
+                data.token,
+                '2FA Verified // Group ' + data.user.group_id + ' (@' + data.user.username + ')'
+            );
+        }
+    } catch {
+        if (errBox) {
+            errBox.textContent = 'Network error during 2FA verification.';
+            errBox.classList.remove('hidden');
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function finalizeAuthenticatedSession(user, token, toastMessage) {
+    hubState.user = user;
+    hubState.activeChannel = '#general';
+    hubState.replyTarget = null;
+    try {
+        sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+        localStorage.removeItem(SESSION_TOKEN_KEY);
+    } catch {
+        // Ignore
+    }
+
+    document.getElementById('onboarding-modal')?.classList.add('hidden');
+    updateUserHeaderBadges();
+    showHubToast(toastMessage);
+
+    loadPitLayoutState();
+    await refreshGroupRoster();
+    await Promise.all([
+        loadScoutingLogs(),
+        loadChannelMessages(false),
+        loadCaptainAndPublicFeeds(false)
+    ]);
+    renderPitWidgets();
+    await flushOfflineQueue(true);
+    startChatPolling();
+}
+
+// ----------------------------------------------------------------------------
+// 2. TAB NAVIGATION & NETWORK STATUS
+// ----------------------------------------------------------------------------
+function setButtonActiveNeon(btn, isActive) {
+    if (!btn) return;
+    btn.classList.remove('btn-neon', 'btn-glass');
+    btn.classList.add(isActive ? 'btn-neon' : 'btn-glass');
+}
+
+function switchHubTab(tab) {
+    if (!ALL_HUB_TABS.includes(tab)) return;
+    hubState.activeTab = tab;
+
+    ALL_HUB_TABS.forEach((key) => {
+        const active = key === tab;
+        const viewEl = document.getElementById('hub-view-' + key);
+        const btnEl = document.getElementById('tab-btn-' + key);
+        if (viewEl) viewEl.classList.toggle('hidden', !active);
+        setButtonActiveNeon(btnEl, active);
+    });
+
+    if (tab === 'dashboard') {
+        renderDashboardHome();
+        refreshGroupRoster();
+        loadDashboardInstalledApps();
+    } else if (tab === 'chat') {
+        renderChatMembersPanel();
+        loadChannelMessages(false);
+    } else if (tab === 'scouting') {
+        loadScoutingLogs();
+    } else if (tab === 'fieldmap') {
+        initFieldCanvas();
+    } else if (tab === 'feeds') {
+        refreshGroupRoster();
+        loadCaptainAndPublicFeeds(false);
+    } else if (tab === 'pitlayout') {
+        renderPitWidgets();
+    } else if (tab === 'notebooks') {
+        loadNotebookEntries(false);
+    } else if (tab === 'portfolios') {
+        loadPortfolioDecks(false);
+    } else if (tab === 'requisitions') {
+        loadRequisitions(false);
+    } else if (tab === 'teamcode') {
+        loadTeamCodeFiles(false);
+    } else if (tab === 'widgets') {
+        renderWidgetsGrid();
+    } else if (tab === 'agent') {
+        loadAgentStatus(false);
+    } else if (tab === 'calendar') {
+        loadCalendarEvents(false);
+    } else if (tab === 'appstore') {
+        loadAppStoreListings(false);
+    } else if (tab === 'settings') {
+        loadTeamSettings(false);
+    }
+}
+
+function refreshActiveTabData() {
+    if (hubState.activeTab === 'dashboard') {
+        renderDashboardHome();
+        refreshGroupRoster();
+        loadDashboardInstalledApps();
+    } else if (hubState.activeTab === 'chat') loadChannelMessages(true);
+    else if (hubState.activeTab === 'ftcscout') fetchFtcScoutData();
+    else if (hubState.activeTab === 'feeds') {
+        refreshGroupRoster();
+        loadCaptainAndPublicFeeds(true);
+    } else if (hubState.activeTab === 'pitlayout') {
+        Promise.all([loadScoutingLogs(), loadCaptainAndPublicFeeds(false)]).then(() => {
+            renderPitWidgets();
+            showHubToast('Pit layout telemetry synced');
+        });
+    } else if (hubState.activeTab === 'notebooks') {
+        loadNotebookEntries(true);
+    } else if (hubState.activeTab === 'portfolios') {
+        loadPortfolioDecks(true);
+    } else if (hubState.activeTab === 'requisitions') {
+        loadRequisitions(true);
+    } else if (hubState.activeTab === 'teamcode') {
+        loadTeamCodeFiles(true);
+    } else if (hubState.activeTab === 'widgets') {
+        syncSharedTeamWidgets(true);
+    } else if (hubState.activeTab === 'agent') {
+        loadAgentStatus(true);
+    } else if (hubState.activeTab === 'calendar') {
+        loadCalendarEvents(true);
+    } else if (hubState.activeTab === 'appstore') {
+        loadAppStoreListings(true);
+    } else if (hubState.activeTab === 'settings') {
+        loadTeamSettings(true);
+    } else {
+        loadScoutingLogs();
+    }
+    flushOfflineQueue(true);
+}
+
+function updateNetworkStatusUI(isOnline) {
+    const dot = document.getElementById('net-status-dot');
+    const txt = document.getElementById('net-status-text');
+    if (dot) {
+        dot.style.background = isOnline ? 'var(--neon-emerald)' : 'var(--warn-amber)';
+        dot.style.boxShadow = isOnline ? '0 0 10px var(--neon-emerald)' : '0 0 10px var(--warn-amber)';
+    }
+    if (txt) {
+        txt.textContent = isOnline
+            ? 'D1 CLOUD SYNC ONLINE'
+            : 'OFFLINE OR UNREACHABLE // CHECK CONNECTION';
+        txt.className = isOnline ? 'text-emerald-200 font-semibold text-[11px] sm:text-xs' : 'text-amber-300 font-semibold text-[11px] sm:text-xs';
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 3. SCOUTING CALCULATOR, D1 SUBMISSION & OFFLINE LOCALSTORAGE QUEUE
+// ----------------------------------------------------------------------------
+function calculateScoutScores() {
+    const s = hubState.scout;
+    const auto = (s.autoLeave ? 3 : 0) + (s.autoPark ? 5 : 0) + (s.autoHiveTips * 20) + (s.autoCells * 2);
+    const tele = (s.teleHiveTips * 20) + (s.teleCells * 2) + (s.teleGarden * 1);
+    const end = (s.endFlowers * 2) + (s.endNectar * 5) + (s.endPark ? 5 : 0);
+    return { auto, tele, end, total: auto + tele + end };
+}
+
+function renderScoutControls() {
+    const s = hubState.scout;
+
+    ['autoLeave', 'autoPark', 'endPark'].forEach((flag) => {
+        const el = document.getElementById('flag-' + flag);
+        if (el) el.classList.toggle('btn-glass-active', Boolean(s[flag]));
+    });
+
+    ['autoHiveTips', 'autoCells', 'teleHiveTips', 'teleCells', 'teleGarden', 'endFlowers', 'endNectar'].forEach((key) => {
+        const el = document.getElementById('cnt-' + key);
+        if (el) el.textContent = String(s[key] || 0);
+    });
+
+    ['WIN', 'LOSS', 'TIE'].forEach((out) => {
+        const el = document.getElementById('out-' + out);
+        if (el) el.classList.toggle('btn-glass-active', s.outcome === out);
+    });
+
+    const scores = calculateScoutScores();
+    const aEl = document.getElementById('scout-auto-sub');
+    const tEl = document.getElementById('scout-tele-sub');
+    const eEl = document.getElementById('scout-end-sub');
+    const totEl = document.getElementById('scout-live-total');
+    if (aEl) aEl.textContent = String(scores.auto);
+    if (tEl) tEl.textContent = String(scores.tele);
+    if (eEl) eEl.textContent = String(scores.end);
+    if (totEl) totEl.textContent = String(scores.total);
+}
+
+function toggleScoutFlag(flag) {
+    hubState.scout[flag] = !hubState.scout[flag];
+    renderScoutControls();
+}
+
+function stepScoutCount(key, delta) {
+    const next = Math.max(0, Math.min(99, (hubState.scout[key] || 0) + delta));
+    hubState.scout[key] = next;
+    renderScoutControls();
+}
+
+function setScoutOutcome(outcome) {
+    hubState.scout.outcome = outcome;
+    renderScoutControls();
+}
+
+function resetScoutForm() {
+    hubState.scout = {
+        autoLeave: false,
+        autoPark: false,
+        autoHiveTips: 0,
+        autoCells: 0,
+        teleHiveTips: 0,
+        teleCells: 0,
+        teleGarden: 0,
+        endFlowers: 0,
+        endNectar: 0,
+        endPark: false,
+        outcome: 'WIN'
+    };
+    const notesEl = document.getElementById('scout-notes');
+    if (notesEl) notesEl.value = '';
+    renderScoutControls();
+}
+
+function getOfflineQueueKey() {
+    const grp = hubState.user && hubState.user.group_id
+        ? String(hubState.user.group_id).trim().toUpperCase()
+        : 'DEFAULT';
+    return OFFLINE_QUEUE_KEY + '_' + grp;
+}
+
+function getOfflineQueue() {
+    try {
+        const raw = localStorage.getItem(getOfflineQueueKey());
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+function saveOfflineQueue(items) {
+    try {
+        localStorage.setItem(getOfflineQueueKey(), JSON.stringify(items));
+    } catch {
+        // Ignore storage quota errors
+    }
+    updateOfflineQueueBadge();
+}
+
+function updateOfflineQueueBadge() {
+    const queue = getOfflineQueue();
+    const pairs = [
+        ['offline-queue-btn', 'offline-queue-count'],
+        ['offline-queue-btn-mobile', 'offline-queue-count-mobile']
+    ];
+    pairs.forEach(([btnId, cntId]) => {
+        const btn = document.getElementById(btnId);
+        const cnt = document.getElementById(cntId);
+        if (cnt) cnt.textContent = String(queue.length);
+        if (btn) btn.classList.toggle('hidden', queue.length === 0);
+    });
+}
+
+function enqueueOfflineScoutEntry(payload) {
+    const queue = getOfflineQueue();
+    queue.push(payload);
+    saveOfflineQueue(queue);
+    updateNetworkStatusUI(false);
+}
+
+async function flushOfflineQueue(silent = false) {
+    const queue = getOfflineQueue();
+    if (!queue.length) {
+        updateOfflineQueueBadge();
+        return;
+    }
+
+    const remaining = [];
+    let syncedCount = 0;
+
+    for (const item of queue) {
+        try {
+            const res = await fetch('/api/scouting', {
+                method: 'POST',
+                headers: getAuthHeaders(true),
+                credentials: 'same-origin',
+                body: JSON.stringify(item)
+            });
+            if (res.ok) {
+                syncedCount++;
+            } else if (res.status === 401) {
+                remaining.push(item);
+            } else if (res.status >= 400 && res.status < 500) {
+                // Drop invalid 4xx payload
+            } else {
+                remaining.push(item);
+            }
+        } catch {
+            remaining.push(item);
+        }
+    }
+
+    saveOfflineQueue(remaining);
+    if (syncedCount > 0) {
+        updateNetworkStatusUI(true);
+        if (!silent) showHubToast('Flushed ' + syncedCount + ' queued match(es) to D1!');
+        await loadScoutingLogs();
+    }
+}
+
+async function submitScoutingLog() {
+    if (!hubState.user) {
+        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        showHubToast('Please sign in first', true);
+        return;
+    }
+
+    const teamRaw = String(document.getElementById('scout-team-number')?.value || '').replace(/[^\d]/g, '');
+    const matchNum = parseInt(document.getElementById('scout-match-number')?.value || '1', 10);
+
+    if (!teamRaw) {
+        showHubToast('Enter a valid numeric Team # first', true);
+        return;
+    }
+
+    const scores = calculateScoutScores();
+    const payload = {
+        client_uuid: 'uuid_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+        team_number: teamRaw,
+        team_name: String(document.getElementById('scout-team-name')?.value || '').trim().slice(0, 64),
+        match_number: Number.isFinite(matchNum) && matchNum > 0 ? matchNum : 1,
+        alliance: document.getElementById('scout-alliance')?.value || 'RED 1',
+        auto_leave: hubState.scout.autoLeave ? 1 : 0,
+        auto_park: hubState.scout.autoPark ? 1 : 0,
+        auto_hive_tips: hubState.scout.autoHiveTips,
+        auto_cells: hubState.scout.autoCells,
+        tele_hive_tips: hubState.scout.teleHiveTips,
+        tele_cells: hubState.scout.teleCells,
+        tele_garden: hubState.scout.teleGarden,
+        end_flowers: hubState.scout.endFlowers,
+        end_nectar: hubState.scout.endNectar,
+        end_park: hubState.scout.endPark ? 1 : 0,
+        outcome: hubState.scout.outcome,
+        total_points: scores.total,
+        notes: String(document.getElementById('scout-notes')?.value || '').trim().slice(0, 280)
+    };
+
+    const btn = document.getElementById('btn-submit-scout');
+    if (btn) btn.disabled = true;
+
+    try {
+        const res = await fetch('/api/scouting', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+        });
+
+        if (res.status === 401) {
+            logoutOperatorSession();
+            showHubToast('Session expired — please sign in again', true);
+            return;
+        }
+
+        if (!res.ok) {
+            throw new Error('HTTP ' + res.status);
+        }
+
+        updateNetworkStatusUI(true);
+        showHubToast('Match #' + payload.match_number + ' (Team ' + payload.team_number + ') saved to Group D1');
+
+        const matchInput = document.getElementById('scout-match-number');
+        if (matchInput) matchInput.value = String(payload.match_number + 1);
+        resetScoutForm();
+        await loadScoutingLogs();
+    } catch {
+        enqueueOfflineScoutEntry(payload);
+        const matchInput = document.getElementById('scout-match-number');
+        if (matchInput) matchInput.value = String(payload.match_number + 1);
+        resetScoutForm();
+        showHubToast('Offline: Match #' + payload.match_number + ' queued in localStorage', true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function clearTeamFilter() {
+    const inp = document.getElementById('filter-scout-team');
+    if (inp) inp.value = '';
+    loadScoutingLogs();
+}
+
+async function loadScoutingLogs() {
+    const listEl = document.getElementById('scouting-logs-list');
+    const countEl = document.getElementById('scouting-feed-count');
+    if (!listEl) return;
+
+    const teamFilter = String(document.getElementById('filter-scout-team')?.value || '').replace(/[^\d]/g, '');
+    const qs = teamFilter ? ('?team=' + encodeURIComponent(teamFilter)) : '';
+
+    try {
+        const res = await fetch('/api/scouting' + qs, {
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load scouting logs');
+
+        updateNetworkStatusUI(true);
+        const logs = Array.isArray(data.logs) ? data.logs : [];
+        hubState.cachedScoutingLogs = logs;
+        if (countEl) countEl.textContent = String(logs.length);
+
+        if (!logs.length) {
+            listEl.innerHTML = '<div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">' +
+                'No scouting records found in your Group D1' + (teamFilter ? (' for Team #' + escapeHtml(teamFilter)) : '') + '.' +
+                '</div>';
+            return;
+        }
+
+        listEl.innerHTML = logs.map((row) => {
+            const outcomeColor = row.outcome === 'WIN'
+                ? 'text-emerald-400'
+                : row.outcome === 'LOSS'
+                    ? 'text-rose-400'
+                    : 'text-amber-300';
+            const totalTips = Number(row.auto_hive_tips || 0) + Number(row.tele_hive_tips || 0);
+            return '<div class="glass-well p-3 space-y-1.5 font-mono-tech text-xs">' +
+                '<div class="flex items-center justify-between gap-2">' +
+                    '<div class="truncate">' +
+                        '<span class="font-extrabold text-white">M' + escapeHtml(row.match_number) + '</span>' +
+                        '<span class="text-emerald-400/50 mx-1">&bull;</span>' +
+                        '<span class="neon-text font-bold">#' + escapeHtml(row.team_number) + '</span>' +
+                        '<span class="text-[10px] text-emerald-200/70 ml-1">' + escapeHtml(row.alliance) + '</span>' +
+                    '</div>' +
+                    '<div class="flex items-center gap-2 flex-shrink-0">' +
+                        '<span class="text-[10px] font-bold ' + outcomeColor + '">' + escapeHtml(row.outcome) + '</span>' +
+                        '<span class="font-extrabold text-white">' + escapeHtml(row.total_points) + ' PTS</span>' +
+                    '</div>' +
+                '</div>' +
+                '<div class="flex items-center justify-between text-[10px] text-emerald-300/65">' +
+                    '<span>Tips: ' + totalTips + ' &bull; @' + escapeHtml(row.scouted_by) + '</span>' +
+                    '<span class="truncate max-w-[160px]">' + escapeHtml(row.notes || '') + '</span>' +
+                '</div>' +
+            '</div>';
+        }).join('');
+    } catch {
+        updateNetworkStatusUI(false);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 4. INTERACTIVE FTC TACTICAL FIELD MAP & PATH PLANNER
+// ----------------------------------------------------------------------------
+function initFieldCanvas() {
+    const canvas = document.getElementById('field-strategy-canvas');
+    const wrapper = document.getElementById('field-canvas-wrapper');
+    if (!canvas || !wrapper) return;
+
+    const size = Math.max(280, Math.floor(wrapper.clientWidth || 500));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = size * dpr;
+    canvas.height = size * dpr;
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+
+    if (!hubState.field.initialized) {
+        hubState.field.initialized = true;
+
+        const getNormCoords = (clientX, clientY) => {
+            const rect = canvas.getBoundingClientRect();
+            const nx = Math.max(0.02, Math.min(0.98, (clientX - rect.left) / rect.width));
+            const ny = Math.max(0.02, Math.min(0.98, (clientY - rect.top) / rect.height));
+            return hubState.field.flipped ? { x: 1 - nx, y: 1 - ny } : { x: nx, y: ny };
+        };
+
+        canvas.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            const pt = getNormCoords(e.clientX, e.clientY);
+            if (hubState.field.tool === 'pin') {
+                hubState.field.waypoints.push({ x: pt.x, y: pt.y });
+                renderFieldCanvas();
+                return;
+            }
+            hubState.field.activeStroke = {
+                tool: hubState.field.tool,
+                points: [pt]
+            };
+            renderFieldCanvas();
+        });
+
+        canvas.addEventListener('pointermove', (e) => {
+            if (!hubState.field.activeStroke) return;
+            e.preventDefault();
+            const pt = getNormCoords(e.clientX, e.clientY);
+            const pts = hubState.field.activeStroke.points;
+            const last = pts[pts.length - 1];
+            const dist = Math.hypot(pt.x - last.x, pt.y - last.y);
+            if (dist >= 0.008) {
+                pts.push(pt);
+                renderFieldCanvas();
+            }
+        });
+
+        const finishStroke = () => {
+            if (hubState.field.activeStroke && hubState.field.activeStroke.points.length > 0) {
+                hubState.field.strokes.push(hubState.field.activeStroke);
+            }
+            hubState.field.activeStroke = null;
+            renderFieldCanvas();
+        };
+
+        canvas.addEventListener('pointerup', finishStroke);
+        canvas.addEventListener('pointercancel', finishStroke);
+    }
+
+    renderFieldCanvas();
+}
+
+function setFieldTool(tool) {
+    hubState.field.tool = tool;
+    ['auto', 'teleop', 'defense', 'pin'].forEach((t) => {
+        const el = document.getElementById('ftool-' + t);
+        if (el) el.classList.toggle('btn-glass-active', t === tool);
+    });
+}
+
+function toggleFieldOrientation() {
+    hubState.field.flipped = !hubState.field.flipped;
+    renderFieldCanvas();
+    showHubToast(hubState.field.flipped ? 'Field orientation flipped (180 deg)' : 'Standard field orientation');
+}
+
+function undoFieldStroke() {
+    if (hubState.field.waypoints.length > 0 && hubState.field.tool === 'pin') {
+        hubState.field.waypoints.pop();
+    } else if (hubState.field.strokes.length > 0) {
+        hubState.field.strokes.pop();
+    } else if (hubState.field.waypoints.length > 0) {
+        hubState.field.waypoints.pop();
+    }
+    renderFieldCanvas();
+}
+
+function clearFieldCanvas() {
+    hubState.field.strokes = [];
+    hubState.field.waypoints = [];
+    hubState.field.activeStroke = null;
+    renderFieldCanvas();
+}
+
+function loadFieldPreset(presetName) {
+    clearFieldCanvas();
+    const noteEl = document.getElementById('field-strategy-note');
+
+    if (presetName === 'red_high_auto') {
+        hubState.field.strokes.push({
+            tool: 'auto',
+            points: [
+                { x: 0.14, y: 0.25 },
+                { x: 0.34, y: 0.22 },
+                { x: 0.45, y: 0.34 },
+                { x: 0.30, y: 0.20 },
+                { x: 0.14, y: 0.12 }
+            ]
+        });
+        hubState.field.waypoints.push({ x: 0.14, y: 0.25 }, { x: 0.45, y: 0.34 }, { x: 0.14, y: 0.12 });
+        if (noteEl) noteEl.value = 'RED AUTO: Start Tile B2 -> Score preload + 2 spike cells at Red Hive -> Park Red Observation Zone before 0:28.';
+    } else if (presetName === 'blue_cycle_auto') {
+        hubState.field.strokes.push({
+            tool: 'auto',
+            points: [
+                { x: 0.86, y: 0.75 },
+                { x: 0.62, y: 0.68 },
+                { x: 0.54, y: 0.52 },
+                { x: 0.72, y: 0.64 },
+                { x: 0.86, y: 0.86 }
+            ]
+        });
+        hubState.field.waypoints.push({ x: 0.86, y: 0.75 }, { x: 0.54, y: 0.52 }, { x: 0.86, y: 0.86 });
+        if (noteEl) noteEl.value = 'BLUE CYCLE: Submersible pickup loop -> Rapid top-cell deposit -> Endgame park Blue Corner.';
+    } else if (presetName === 'midfield_defense') {
+        hubState.field.strokes.push({
+            tool: 'defense',
+            points: [
+                { x: 0.50, y: 0.22 },
+                { x: 0.50, y: 0.78 }
+            ]
+        });
+        hubState.field.waypoints.push({ x: 0.50, y: 0.35 }, { x: 0.50, y: 0.65 });
+        if (noteEl) noteEl.value = 'DEFENSE: Hold center truss lane during final 0:35 without entering protected opponent zone.';
+    }
+
+    renderFieldCanvas();
+    showHubToast('Loaded tactical field preset');
+}
+
+function renderFieldCanvas() {
+    const canvas = document.getElementById('field-strategy-canvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const pad = w * 0.04;
+    const fw = w - pad * 2;
+    const fh = h - pad * 2;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // 1. Dark Obsidian Field Mat
+    ctx.fillStyle = '#040c08';
+    ctx.fillRect(0, 0, w, h);
+
+    // 2. 6x6 FTC Foam Tile Grid
+    const tileW = fw / 6;
+    const tileH = fh / 6;
+    for (let r = 0; r < 6; r++) {
+        for (let c = 0; c < 6; c++) {
+            ctx.fillStyle = (r + c) % 2 === 0 ? 'rgba(16, 44, 28, 0.36)' : 'rgba(8, 24, 15, 0.45)';
+            ctx.fillRect(pad + c * tileW, pad + r * tileH, tileW, tileH);
+            ctx.strokeStyle = 'rgba(74, 222, 128, 0.16)';
+            ctx.lineWidth = Math.max(1, w * 0.002);
+            ctx.strokeRect(pad + c * tileW, pad + r * tileH, tileW, tileH);
+        }
+    }
+
+    // 3. Outer Perimeter Wall
+    ctx.strokeStyle = 'rgba(74, 222, 128, 0.65)';
+    ctx.lineWidth = Math.max(2, w * 0.005);
+    ctx.strokeRect(pad, pad, fw, fh);
+
+    // 4. Alliance Observation Zones (Corners) & Center Submersible Structure
+    const redLeft = !hubState.field.flipped;
+    const leftColor = redLeft ? 'rgba(244, 63, 94, 0.22)' : 'rgba(56, 189, 248, 0.22)';
+    const leftBorder = redLeft ? '#fb7185' : '#38bdf8';
+    const rightColor = redLeft ? 'rgba(56, 189, 248, 0.22)' : 'rgba(244, 63, 94, 0.22)';
+    const rightBorder = redLeft ? '#38bdf8' : '#fb7185';
+
+    // Top-Left & Bottom-Left Alliance Zones
+    ctx.fillStyle = leftColor;
+    ctx.fillRect(pad, pad, tileW * 1.15, tileH * 1.15);
+    ctx.fillRect(pad, pad + fh - tileH * 1.15, tileW * 1.15, tileH * 1.15);
+    ctx.strokeStyle = leftBorder;
+    ctx.lineWidth = Math.max(1.5, w * 0.0035);
+    ctx.strokeRect(pad, pad, tileW * 1.15, tileH * 1.15);
+    ctx.strokeRect(pad, pad + fh - tileH * 1.15, tileW * 1.15, tileH * 1.15);
+
+    // Top-Right & Bottom-Right Alliance Zones
+    ctx.fillStyle = rightColor;
+    ctx.fillRect(pad + fw - tileW * 1.15, pad, tileW * 1.15, tileH * 1.15);
+    ctx.fillRect(pad + fw - tileW * 1.15, pad + fh - tileH * 1.15, tileW * 1.15, tileH * 1.15);
+    ctx.strokeStyle = rightBorder;
+    ctx.strokeRect(pad + fw - tileW * 1.15, pad, tileW * 1.15, tileH * 1.15);
+    ctx.strokeRect(pad + fw - tileW * 1.15, pad + fh - tileH * 1.15, tileW * 1.15, tileH * 1.15);
+
+    // Center Field Hub / Submersible Structure
+    const centerW = tileW * 1.7;
+    const centerH = tileH * 1.7;
+    const cx = pad + fw / 2 - centerW / 2;
+    const cy = pad + fh / 2 - centerH / 2;
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.14)';
+    ctx.fillRect(cx, cy, centerW, centerH);
+    ctx.strokeStyle = 'rgba(134, 239, 172, 0.55)';
+    ctx.lineWidth = Math.max(1.5, w * 0.003);
+    ctx.strokeRect(cx, cy, centerW, centerH);
+
+    // Labels
+    ctx.font = '700 ' + Math.max(10, Math.round(w * 0.022)) + 'px "JetBrains Mono", monospace';
+    ctx.fillStyle = leftBorder;
+    ctx.fillText(redLeft ? 'RED ALLIANCE' : 'BLUE ALLIANCE', pad + 8, pad + tileH * 0.6);
+    ctx.fillStyle = rightBorder;
+    const rightLabel = redLeft ? 'BLUE ALLIANCE' : 'RED ALLIANCE';
+    const textW = ctx.measureText(rightLabel).width;
+    ctx.fillText(rightLabel, pad + fw - textW - 8, pad + fh - tileH * 0.45);
+
+    ctx.fillStyle = 'rgba(167, 243, 208, 0.75)';
+    const hubText = 'CENTER HUB';
+    ctx.fillText(hubText, pad + fw / 2 - ctx.measureText(hubText).width / 2, pad + fh / 2 + 4);
+
+    // 5. Render Drawn Strokes
+    const toCanvasPt = (pt) => {
+        const nx = hubState.field.flipped ? (1 - pt.x) : pt.x;
+        const ny = hubState.field.flipped ? (1 - pt.y) : pt.y;
+        return {
+            x: pad + nx * fw,
+            y: pad + ny * fh
+        };
+    };
+
+    const toolColors = {
+        auto: '#4ade80',
+        teleop: '#38bdf8',
+        defense: '#fb7185'
+    };
+
+    const allStrokes = hubState.field.activeStroke
+        ? hubState.field.strokes.concat([hubState.field.activeStroke])
+        : hubState.field.strokes;
+
+    allStrokes.forEach((stroke) => {
+        if (!stroke || !stroke.points || stroke.points.length < 1) return;
+        const color = toolColors[stroke.tool] || '#4ade80';
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = Math.max(3, w * 0.0075);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        if (stroke.tool === 'teleop') {
+            ctx.setLineDash([w * 0.02, w * 0.015]);
+        }
+
+        ctx.beginPath();
+        const p0 = toCanvasPt(stroke.points[0]);
+        ctx.moveTo(p0.x, p0.y);
+        for (let i = 1; i < stroke.points.length; i++) {
+            const pi = toCanvasPt(stroke.points[i]);
+            ctx.lineTo(pi.x, pi.y);
+        }
+        ctx.stroke();
+
+        // Draw directional arrow head at end of stroke
+        if (stroke.points.length >= 2) {
+            const pPrev = toCanvasPt(stroke.points[stroke.points.length - 2]);
+            const pLast = toCanvasPt(stroke.points[stroke.points.length - 1]);
+            const angle = Math.atan2(pLast.y - pPrev.y, pLast.x - pPrev.x);
+            const headLen = Math.max(9, w * 0.022);
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.moveTo(pLast.x, pLast.y);
+            ctx.lineTo(pLast.x - headLen * Math.cos(angle - Math.PI / 6), pLast.y - headLen * Math.sin(angle - Math.PI / 6));
+            ctx.lineTo(pLast.x - headLen * Math.cos(angle + Math.PI / 6), pLast.y - headLen * Math.sin(angle + Math.PI / 6));
+            ctx.closePath();
+            ctx.fill();
+        }
+        ctx.restore();
+    });
+
+    // 6. Render Numbered Waypoints (W1, W2...)
+    hubState.field.waypoints.forEach((wp, idx) => {
+        const pt = toCanvasPt(wp);
+        const radius = Math.max(12, w * 0.026);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#030705';
+        ctx.stroke();
+
+        ctx.fillStyle = '#030705';
+        ctx.font = '800 ' + Math.max(10, Math.round(w * 0.02)) + 'px "JetBrains Mono", monospace';
+        const lbl = 'W' + (idx + 1);
+        ctx.fillText(lbl, pt.x - ctx.measureText(lbl).width / 2, pt.y + 4);
+        ctx.restore();
+    });
+}
+
+async function postFieldStrategyToChat() {
+    if (!hubState.user) {
+        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        showHubToast('Sign in first to broadcast strategy', true);
+        return;
+    }
+
+    const noteEl = document.getElementById('field-strategy-note');
+    const customNote = String(noteEl?.value || '').trim();
+    const wpSummary = hubState.field.waypoints.length
+        ? (' [' + hubState.field.waypoints.length + ' Waypoints, ' + hubState.field.strokes.length + ' Paths]')
+        : (' [' + hubState.field.strokes.length + ' Tactical Paths]');
+
+    const messageBody = '[FIELD PLAYBOOK]' + wpSummary + ' ' +
+        (customNote || 'Updated tactical field trajectory on Field Map.');
+
+    try {
+        const res = await fetch('/api/messages', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                group_id: hubState.user.group_id,
+                scope: 'group',
+                channel: '#drive-team',
+                body: messageBody.slice(0, 500)
+            })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showHubToast(data.error || 'Could not send play note', true);
+            return;
+        }
+        showHubToast('Playbook note sent to #drive-team!');
+        hubState.activeChannel = '#drive-team';
+        switchHubTab('chat');
+    } catch {
+        showHubToast('Network error sending play note', true);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 5. FTCSCOUT LIVE API LOOKUP (ENHANCED 2026 ANALYTICS & PERCENTILE BARS)
+// ----------------------------------------------------------------------------
+function lookupTeamInFtcScoutFromForm() {
+    const teamVal = String(document.getElementById('scout-team-number')?.value || '').replace(/[^\d]/g, '');
+    const ftcInput = document.getElementById('ftcscout-team-input');
+    if (ftcInput && teamVal) ftcInput.value = teamVal;
+    switchHubTab('ftcscout');
+    fetchFtcScoutData();
+}
+
+function applyFtcScoutTeamToScoutingForm(teamNumber, teamName) {
+    const numEl = document.getElementById('scout-team-number');
+    const nameEl = document.getElementById('scout-team-name');
+    if (numEl) numEl.value = String(teamNumber || '');
+    if (nameEl && teamName) nameEl.value = String(teamName).slice(0, 64);
+    switchHubTab('scouting');
+    showHubToast('Loaded Team #' + teamNumber + ' into Scouting Form');
+}
+
+function renderOprBarCard(label, metricObj, maxRef, accentClass) {
+    const hasVal = metricObj && typeof metricObj.value === 'number';
+    const valStr = hasVal ? metricObj.value.toFixed(1) : 'N/A';
+    const rankStr = hasVal && metricObj.rank ? ('Rank #' + metricObj.rank) : 'Unranked';
+    const pct = hasVal ? Math.max(6, Math.min(100, Math.round((metricObj.value / maxRef) * 100))) : 0;
+
+    return '<div class="glass-well p-3 space-y-2">' +
+        '<div class="flex items-center justify-between text-[10px] text-emerald-300/70">' +
+            '<span>' + escapeHtml(label) + '</span>' +
+            '<span class="text-emerald-200 font-bold">' + escapeHtml(rankStr) + '</span>' +
+        '</div>' +
+        '<div class="text-lg font-extrabold ' + accentClass + '">' + escapeHtml(valStr) + '</div>' +
+        '<div class="w-full h-1.5 rounded-full bg-black/70 overflow-hidden">' +
+            '<div class="h-full rounded-full bg-emerald-400" style="width: ' + pct + '%"></div>' +
+        '</div>' +
+    '</div>';
+}
+
+async function fetchFtcScoutData(event) {
+    if (event) event.preventDefault();
+    const teamInput = document.getElementById('ftcscout-team-input');
+    const seasonSelect = document.getElementById('ftcscout-season-select');
+    const container = document.getElementById('ftcscout-results-container');
+    const btn = document.getElementById('btn-fetch-ftcscout');
+
+    const team = String(teamInput?.value || '').replace(/[^\d]/g, '');
+    const season = String(seasonSelect?.value || '2026');
+
+    if (!team || !container) {
+        showHubToast('Enter a valid FTC Team #', true);
+        return;
+    }
+
+    if (btn) btn.disabled = true;
+    container.innerHTML = '<div class="lg:col-span-12 liquid-glass p-6 text-center font-mono-tech text-xs neon-text">' +
+        'Querying FTCScout.org API for Team #' + escapeHtml(team) + ' (' + escapeHtml(season) + ' season)...' +
+        '</div>';
+
+    try {
+        const res = await fetch('/api/ftcscout?team=' + encodeURIComponent(team) + '&season=' + encodeURIComponent(season));
+        const data = await res.json();
+
+        if (!res.ok) {
+            container.innerHTML = '<div class="lg:col-span-12 liquid-glass p-6 text-center font-mono-tech text-xs text-rose-300 border-rose-500/40">' +
+                escapeHtml(data.error || 'FTCScout lookup failed.') +
+                '</div>';
+            return;
+        }
+
+        const profile = data.profile || {};
+        const stats = data.quickStats || {};
+        const summary = data.seasonSummary || {};
+        const events = Array.isArray(data.events) ? data.events : [];
+
+        const teamName = profile.name || ('Team #' + data.teamNumber);
+        const locationParts = [profile.city, profile.state, profile.country].filter(Boolean);
+        const locationStr = locationParts.length ? locationParts.join(', ') : 'Location N/A';
+        const safeNameAttr = escapeHtml(teamName).replace(/'/g, '&#39;');
+
+        const statsBannerHtml = data.statsNotice
+            ? '<div class="glass-well p-2.5 font-mono-tech text-[11px] text-amber-300 border-amber-400/40">' +
+                escapeHtml(data.statsNotice) +
+              '</div>'
+            : '';
+
+        const wltRecord = (summary.wins ?? 0) + 'W-' + (summary.losses ?? 0) + 'L-' + (summary.ties ?? 0) + 'T';
+        const winPctStr = summary.winRate !== null && summary.winRate !== undefined ? (summary.winRate + '%') : 'N/A';
+        const bestRankStr = summary.bestRank ? ('#' + summary.bestRank) : 'N/A';
+        const highScoreStr = summary.highScore ? String(summary.highScore) : 'N/A';
+
+        const eventsHtml = events.length
+            ? events.map((ev) => {
+                const evName = ev.event?.name || ev.eventCode || 'FTC Event';
+                const evCode = ev.eventCode || ev.event?.code || '';
+                const rank = ev.stats?.rank ? ('Rank #' + ev.stats.rank) : 'Unranked';
+                const record = ev.stats
+                    ? ((ev.stats.wins ?? 0) + 'W-' + (ev.stats.losses ?? 0) + 'L-' + (ev.stats.ties ?? 0) + 'T')
+                    : '';
+                const qualAvg = ev.stats && typeof ev.stats.qualAverage === 'number'
+                    ? ('Avg ' + ev.stats.qualAverage.toFixed(1))
+                    : '';
+                return '<div class="glass-well p-3 flex items-center justify-between gap-2 font-mono-tech text-xs">' +
+                    '<div class="min-w-0">' +
+                        '<div class="font-bold text-emerald-100 truncate">' + escapeHtml(evName) + '</div>' +
+                        '<div class="text-[10px] text-emerald-300/60">' + escapeHtml(evCode) + (qualAvg ? (' &bull; ' + escapeHtml(qualAvg)) : '') + '</div>' +
+                    '</div>' +
+                    '<div class="text-right flex-shrink-0">' +
+                        '<div class="neon-text font-bold">' + escapeHtml(rank) + '</div>' +
+                        '<div class="text-[10px] text-emerald-200/75">' + escapeHtml(record) + '</div>' +
+                    '</div>' +
+                '</div>';
+            }).join('')
+            : '<div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">' +
+                'No played events recorded on FTCScout for the ' + escapeHtml(season) + ' season yet.' +
+              '</div>';
+
+        const rookiePart = profile.rookieYear ? (' &bull; Rookie ' + escapeHtml(profile.rookieYear)) : '';
+
+        container.innerHTML =
+            '<div class="lg:col-span-7 liquid-glass p-4 sm:p-5 space-y-4">' +
+                '<div class="flex flex-wrap items-start justify-between gap-3 border-b border-emerald-500/20 pb-3">' +
+                    '<div>' +
+                        '<div class="font-mono-tech text-xs neon-text font-bold">FTC TEAM #' + escapeHtml(data.teamNumber) + ' // ' + escapeHtml(season) + '</div>' +
+                        '<h3 class="text-base sm:text-lg font-extrabold text-white">' + escapeHtml(teamName) + '</h3>' +
+                        '<div class="font-mono-tech text-[11px] text-emerald-300/70">' +
+                            escapeHtml(locationStr) + rookiePart +
+                        '</div>' +
+                    '</div>' +
+                    '<button type="button" onclick="applyFtcScoutTeamToScoutingForm(\'' + escapeHtml(data.teamNumber) + '\', \'' + safeNameAttr + '\')" class="btn-neon px-3 py-2 text-xs">' +
+                        'Scout Team &rarr;' +
+                    '</button>' +
+                '</div>' +
+                statsBannerHtml +
+                '<div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono-tech text-xs">' +
+                    '<div class="glass-well p-2.5">' +
+                        '<div class="text-[10px] text-emerald-300/60">SEASON W-L-T</div>' +
+                        '<div class="text-sm font-extrabold text-white mt-0.5">' + escapeHtml(wltRecord) + '</div>' +
+                    '</div>' +
+                    '<div class="glass-well p-2.5">' +
+                        '<div class="text-[10px] text-emerald-300/60">WIN RATE</div>' +
+                        '<div class="text-sm font-extrabold neon-text mt-0.5">' + escapeHtml(winPctStr) + '</div>' +
+                    '</div>' +
+                    '<div class="glass-well p-2.5">' +
+                        '<div class="text-[10px] text-emerald-300/60">BEST RANK</div>' +
+                        '<div class="text-sm font-extrabold text-white mt-0.5">' + escapeHtml(bestRankStr) + '</div>' +
+                    '</div>' +
+                    '<div class="glass-well p-2.5">' +
+                        '<div class="text-[10px] text-emerald-300/60">HIGH SCORE</div>' +
+                        '<div class="text-sm font-extrabold text-amber-300 mt-0.5">' + escapeHtml(highScoreStr) + '</div>' +
+                    '</div>' +
+                '</div>' +
+                '<div class="grid grid-cols-2 gap-3 font-mono-tech text-xs">' +
+                    renderOprBarCard('TOTAL OPR', stats.tot, 220, 'neon-text') +
+                    renderOprBarCard('AUTO OPR', stats.auto, 80, 'text-white') +
+                    renderOprBarCard('TELEOP OPR', stats.dc, 120, 'text-white') +
+                    renderOprBarCard('ENDGAME OPR', stats.eg, 50, 'text-white') +
+                '</div>' +
+            '</div>' +
+            '<div class="lg:col-span-5 liquid-glass p-4 sm:p-5 space-y-3">' +
+                '<div class="font-mono-tech text-xs font-bold neon-text border-b border-emerald-500/20 pb-2">' +
+                    '// ' + escapeHtml(season) + ' SEASON EVENTS (' + events.length + ')' +
+                '</div>' +
+                '<div class="space-y-2 max-h-[360px] overflow-y-auto scroll-glass pr-1">' +
+                    eventsHtml +
+                '</div>' +
+            '</div>';
+    } catch {
+        container.innerHTML = '<div class="lg:col-span-12 liquid-glass p-6 text-center font-mono-tech text-xs text-rose-300 border-rose-500/40">' +
+            'Network error while querying /api/ftcscout.' +
+            '</div>';
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 6. SPECIALIZED GROUP CHAT (POLLS, REPLIES, PINS, REACTIONS, SEARCH, DELETE)
+// ----------------------------------------------------------------------------
+function renderChannelSidebar(channels) {
+    const listEl = document.getElementById('chat-channels-list');
+    if (!listEl || !Array.isArray(channels) || !channels.length) return;
+
+    hubState.channels = channels;
+    listEl.innerHTML = channels.map((ch) => {
+        const active = ch.name === hubState.activeChannel;
+        const safeCh = escapeHtml(ch.name);
+        return '<button type="button" onclick="selectChatChannel(\'' + safeCh + '\')" data-channel="' + safeCh + '" class="channel-btn btn-glass ' + (active ? 'btn-glass-active ' : '') + 'whitespace-nowrap lg:w-full justify-between px-3 py-2 text-xs">' +
+            '<span class="truncate">' + safeCh + '</span>' +
+            '<span class="text-[10px] text-emerald-300/70 flex-shrink-0 ml-2">' + escapeHtml(ch.description || 'GROUP') + '</span>' +
+        '</button>';
+    }).join('');
+}
+
+function selectChatChannel(channel) {
+    hubState.activeChannel = channel;
+    hubState.replyTarget = null;
+    updateReplyBannerUI();
+
+    const titleEl = document.getElementById('active-channel-title');
+    if (titleEl) titleEl.textContent = channel;
+
+    document.querySelectorAll('.channel-btn').forEach((btn) => {
+        const active = btn.getAttribute('data-channel') === channel;
+        btn.classList.toggle('btn-glass-active', active);
+    });
+
+    loadChannelMessages(false);
+}
+
+async function createSpecializedChannel(event) {
+    event.preventDefault();
+    if (!hubState.user) return;
+
+    const input = document.getElementById('new-channel-name-input');
+    const btn = document.getElementById('btn-create-channel');
+    const rawName = String(input?.value || '').trim();
+    if (!rawName) return;
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/messages', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                action: 'create_channel',
+                name: rawName,
+                description: 'SUBTEAM'
+            })
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+            showHubToast(data.error || 'Could not create channel', true);
+            return;
+        }
+
+        if (input) input.value = '';
+        if (Array.isArray(data.channels)) {
+            renderChannelSidebar(data.channels);
+        }
+        if (data.channel) {
+            selectChatChannel(data.channel);
+            showHubToast('Created ' + data.channel + ' for Group ' + hubState.user.group_id);
+        }
+    } catch {
+        showHubToast('Network error creating channel', true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function togglePollComposer() {
+    const drawer = document.getElementById('chat-poll-composer');
+    const btn = document.getElementById('btn-toggle-poll');
+    if (!drawer) return;
+    const willShow = drawer.classList.contains('hidden');
+    drawer.classList.toggle('hidden', !willShow);
+    if (btn) btn.classList.toggle('btn-glass-active', willShow);
+}
+
+async function submitChatPoll() {
+    if (!hubState.user) return;
+    const qInput = document.getElementById('poll-question-input');
+    const optInputs = ['poll-opt-1', 'poll-opt-2', 'poll-opt-3', 'poll-opt-4']
+        .map((id) => document.getElementById(id));
+    const btn = document.getElementById('btn-submit-poll');
+
+    const question = String(qInput?.value || '').trim();
+    const options = optInputs.map((el) => String(el?.value || '').trim()).filter(Boolean);
+
+    if (!question || options.length < 2) {
+        showHubToast('Enter a poll question and at least 2 options', true);
+        return;
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/messages', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                action: 'post_message',
+                group_id: hubState.user.group_id,
+                scope: 'group',
+                channel: hubState.activeChannel,
+                body: '[POLL] ' + question,
+                poll: { question, options }
+            })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showHubToast(data.error || 'Could not launch poll', true);
+            return;
+        }
+
+        if (qInput) qInput.value = '';
+        optInputs.forEach((el) => { if (el) el.value = ''; });
+        togglePollComposer();
+        await loadChannelMessages(false);
+        showHubToast('Poll launched in ' + hubState.activeChannel);
+    } catch {
+        showHubToast('Network error launching poll', true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function voteChatPoll(messageId, optionIndex) {
+    if (!hubState.user) return;
+    try {
+        const res = await fetch('/api/messages', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                action: 'vote_poll',
+                messageId,
+                optionIndex
+            })
+        });
+        if (res.ok) {
+            await loadChannelMessages(false);
+        }
+    } catch {
+        showHubToast('Could not record vote', true);
+    }
+}
+
+async function toggleChatReaction(messageId, reactionCode) {
+    if (!hubState.user) return;
+    try {
+        const res = await fetch('/api/messages', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                action: 'toggle_reaction',
+                messageId,
+                reaction: reactionCode
+            })
+        });
+        if (res.ok) {
+            await loadChannelMessages(false);
+        }
+    } catch {
+        // Ignore transient network hiccup
+    }
+}
+
+async function toggleChatPin(messageId) {
+    if (!hubState.user) return;
+    try {
+        const res = await fetch('/api/messages', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                action: 'toggle_pin',
+                messageId
+            })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showHubToast(data.error || 'Could not pin message', true);
+            return;
+        }
+        await loadChannelMessages(false);
+        showHubToast(data.is_pinned ? 'Message pinned to channel' : 'Message unpinned');
+    } catch {
+        showHubToast('Network error pinning message', true);
+    }
+}
+
+function updateReplyBannerUI() {
+    const banner = document.getElementById('chat-reply-banner');
+    const txt = document.getElementById('chat-reply-preview-text');
+    if (!banner || !txt) return;
+    if (!hubState.replyTarget) {
+        banner.classList.add('hidden');
+        return;
+    }
+    if (hubState.replyTarget.isGroq) {
+        txt.textContent = 'Replying to Groq AI (continues AI chat): "' + hubState.replyTarget.preview + '"';
+    } else {
+        txt.textContent = 'Replying to @' + hubState.replyTarget.author + ': "' + hubState.replyTarget.preview + '"';
+    }
+    banner.classList.remove('hidden');
+}
+
+function replyToChatMessage(messageId) {
+    const target = hubState.cachedMessages.find((m) => Number(m.id) === Number(messageId));
+    if (!target) return;
+    const rawBody = String(target.body || '');
+    const isGroq = /^\[GROQ AI\]/i.test(rawBody);
+    hubState.replyTarget = {
+        id: Number(target.id),
+        author: isGroq ? 'groq' : target.author_username,
+        preview: rawBody.slice(0, 80),
+        isGroq
+    };
+    updateReplyBannerUI();
+    document.getElementById('chat-message-input')?.focus();
+}
+
+function clearChatReply() {
+    hubState.replyTarget = null;
+    updateReplyBannerUI();
+}
+
+function renderPollCardHtml(messageId, pollJson) {
+    if (!pollJson) return '';
+    let poll;
+    try {
+        poll = JSON.parse(pollJson);
+    } catch {
+        return '';
+    }
+    if (!poll || !Array.isArray(poll.options)) return '';
+
+    const voterKey = hubState.user
+        ? (String(hubState.user.group_id).toUpperCase() + ':' + hubState.user.username.toLowerCase())
+        : '';
+    const totalVotes = poll.options.reduce((sum, opt) => sum + (Array.isArray(opt.voters) ? opt.voters.length : 0), 0);
+
+    const optionsHtml = poll.options.map((opt, idx) => {
+        const voters = Array.isArray(opt.voters) ? opt.voters : [];
+        const count = voters.length;
+        const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+        const voted = voterKey && voters.includes(voterKey);
+
+        return '<button type="button" onclick="voteChatPoll(' + Number(messageId) + ', ' + idx + ')" class="w-full text-left p-2 rounded-lg border ' +
+            (voted ? 'border-emerald-400 bg-emerald-500/20' : 'border-emerald-500/25 bg-black/50 hover:border-emerald-400/60') +
+            ' space-y-1 transition-colors">' +
+            '<div class="flex items-center justify-between font-mono-tech text-xs">' +
+                '<span class="font-bold ' + (voted ? 'neon-text' : 'text-emerald-100') + '">' +
+                    (voted ? 'OK ' : '') + escapeHtml(opt.label) +
+                '</span>' +
+                '<span class="text-[11px] text-emerald-300/80">' + count + ' (' + pct + '%)</span>' +
+            '</div>' +
+            '<div class="w-full h-1.5 rounded-full bg-black/70 overflow-hidden">' +
+                '<div class="h-full rounded-full bg-emerald-400" style="width: ' + pct + '%"></div>' +
+            '</div>' +
+        '</button>';
+    }).join('');
+
+    return '<div class="glass-well p-3 mt-1.5 space-y-2 border-emerald-400/35">' +
+        '<div class="flex items-center justify-between font-mono-tech text-[11px]">' +
+            '<span class="font-extrabold neon-text">LIVE POLL // ' + escapeHtml(poll.question) + '</span>' +
+            '<span class="text-emerald-300/65">' + totalVotes + ' vote(s)</span>' +
+        '</div>' +
+        '<div class="space-y-1.5">' + optionsHtml + '</div>' +
+    '</div>';
+}
+
+function renderReactionsRowHtml(messageId, reactionsJson) {
+    let reactions = {};
+    try {
+        reactions = reactionsJson ? JSON.parse(reactionsJson) : {};
+    } catch {
+        reactions = {};
+    }
+
+    const reactorKey = hubState.user
+        ? (String(hubState.user.group_id).toUpperCase() + ':' + hubState.user.username.toLowerCase())
+        : '';
+
+    const pills = REACTION_DEFS.map((r) => {
+        const list = Array.isArray(reactions[r.code]) ? reactions[r.code] : [];
+        const active = reactorKey && list.includes(reactorKey);
+        return '<button type="button" onclick="toggleChatReaction(' + Number(messageId) + ', \'' + r.code + '\')" class="px-1.5 py-0.5 rounded font-mono-tech text-[10px] border ' +
+            (active
+                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100 font-bold'
+                : 'bg-black/40 border-emerald-500/20 text-emerald-300/65 hover:border-emerald-400/50') +
+            '">' + r.label + (list.length ? (' ' + list.length) : '') + '</button>';
+    }).join('');
+
+    return '<div class="flex flex-wrap items-center gap-1 pt-1">' + pills + '</div>';
+}
+
+function renderCachedChatMessages() {
+    const feed = document.getElementById('chat-messages-feed');
+    const pinnedBar = document.getElementById('chat-pinned-bar');
+    const pinnedText = document.getElementById('chat-pinned-text');
+    if (!feed) return;
+
+    if (!hubState.user) {
+        feed.innerHTML = '<div class="text-center font-mono-tech text-xs text-amber-300 py-12">' +
+            'Sign in with your 2FA Group account to view and send messages.' +
+            '</div>';
+        return;
+    }
+
+    const allMessages = hubState.cachedMessages;
+    const pinnedMsgs = allMessages.filter((m) => Number(m.is_pinned) === 1);
+    if (pinnedBar && pinnedText) {
+        if (pinnedMsgs.length > 0) {
+            const latestPinned = pinnedMsgs[pinnedMsgs.length - 1];
+            pinnedText.textContent = '@' + latestPinned.author_username + ': ' + latestPinned.body;
+            pinnedBar.classList.remove('hidden');
+        } else {
+            pinnedBar.classList.add('hidden');
+        }
+    }
+
+    const query = String(document.getElementById('chat-search-input')?.value || '').trim().toLowerCase();
+    const filtered = query
+        ? allMessages.filter((m) =>
+            String(m.body || '').toLowerCase().includes(query) ||
+            String(m.author_username || '').toLowerCase().includes(query)
+        )
+        : allMessages;
+
+    if (!filtered.length) {
+        feed.innerHTML = '<div class="text-center font-mono-tech text-xs text-emerald-300/55 py-12">' +
+            (query
+                ? ('No messages matching "' + escapeHtml(query) + '".')
+                : ('No transmissions in ' + escapeHtml(hubState.activeChannel) + ' (Group ' + escapeHtml(hubState.user.group_id) + ') yet.')) +
+            '</div>';
+        return;
+    }
+
+    const canPin = hubState.user.role === 'ADMIN' || hubState.user.role === 'CAPTAIN';
+    const wasNearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 95;
+
+    feed.innerHTML = filtered.map((m) => {
+        const isSelf = hubState.user && m.author_username.toLowerCase() === hubState.user.username.toLowerCase();
+        const canDelete = isSelf || (hubState.user && hubState.user.role === 'ADMIN');
+        const timeStr = formatLocalTime(m.created_at);
+        const msgId = Number(m.id);
+        const isConfirming = hubState.pendingDeleteMsgId === msgId;
+        const isPinned = Number(m.is_pinned) === 1;
+
+        const roleTag = (m.author_role === 'ADMIN' || m.author_role === 'CAPTAIN')
+            ? '<span class="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] text-emerald-300 ml-1">' + escapeHtml(m.author_role) + '</span>'
+            : '';
+
+        const pinBtn = canPin
+            ? '<button type="button" onclick="toggleChatPin(' + msgId + ')" class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-300 hover:bg-amber-500/30 text-[10px]">' +
+                (isPinned ? 'Unpin' : 'Pin') + '</button>'
+            : '';
+
+        const replyBtn = '<button type="button" onclick="replyToChatMessage(' + msgId + ')" class="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/25 text-[10px]">Reply</button>';
+
+        const delBtn = canDelete
+            ? (isConfirming
+                ? '<button type="button" onclick="confirmDeleteChatMessage(' + msgId + ')" class="px-2 py-0.5 rounded bg-rose-600 border border-rose-300 text-white font-bold text-[10px]">Confirm?</button>' +
+                  '<button type="button" onclick="cancelDeleteChatMessage()" class="px-1.5 py-0.5 rounded bg-black/50 border border-emerald-500/30 text-emerald-200 text-[10px]">Cancel</button>'
+                : '<button type="button" onclick="requestDeleteChatMessage(' + msgId + ')" class="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-400/35 text-rose-300 hover:bg-rose-500/30 text-[10px]">Delete</button>')
+            : '';
+
+        const replyQuoteHtml = m.reply_preview
+            ? '<div class="border-l-2 border-emerald-400/70 pl-2 py-0.5 text-[11px] font-mono-tech text-emerald-200/75 bg-black/35 rounded-r">' +
+                '&#8618; ' + escapeHtml(m.reply_preview) +
+              '</div>'
+            : '';
+
+        const pollHtml = renderPollCardHtml(msgId, m.poll_json);
+        const bodyHtml = m.poll_json
+            ? ''
+            : '<p class="text-xs sm:text-sm text-emerald-50 break-words leading-relaxed">' + escapeHtml(m.body) + '</p>';
+
+        return '<div id="msg-row-' + msgId + '" class="p-3 rounded-xl border ' +
+            (isPinned ? 'border-amber-400/60 bg-amber-500/10 ' : (isSelf ? 'bg-emerald-500/15 border-emerald-400/40 sm:ml-6 ' : 'bg-black/45 border-emerald-500/20 sm:mr-6 ')) +
+            'space-y-1.5">' +
+            '<div class="flex flex-wrap items-center justify-between gap-2 font-mono-tech text-[11px]">' +
+                '<div class="flex items-center">' +
+                    '<span class="font-bold ' + (isSelf ? 'neon-text' : 'text-emerald-300') + '">@' + escapeHtml(m.author_username) + '</span>' +
+                    roleTag +
+                '</div>' +
+                '<div class="flex flex-wrap items-center gap-1.5">' +
+                    '<span class="text-emerald-300/50 text-[10px]">' + escapeHtml(timeStr) + '</span>' +
+                    replyBtn +
+                    pinBtn +
+                    delBtn +
+                '</div>' +
+            '</div>' +
+            replyQuoteHtml +
+            bodyHtml +
+            pollHtml +
+            renderReactionsRowHtml(msgId, m.reactions_json) +
+        '</div>';
+    }).join('');
+
+    if (wasNearBottom && !query) {
+        feed.scrollTop = feed.scrollHeight;
+    }
+}
+
+async function loadChannelMessages(showFeedback = false) {
+    const errBanner = document.getElementById('chat-error-banner');
+    if (!hubState.user) {
+        renderCachedChatMessages();
+        return;
+    }
+
+    try {
+        const res = await fetch('/api/messages?scope=group&channel=' + encodeURIComponent(hubState.activeChannel), {
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        const data = await res.json();
+
+        if (res.status === 401) {
+            logoutOperatorSession();
+            return;
+        }
+
+        if (!res.ok) {
+            throw new Error(data.error || data.detail || 'Failed to load messages');
+        }
+
+        if (errBanner) errBanner.classList.add('hidden');
+        updateNetworkStatusUI(true);
+
+        if (Array.isArray(data.channels)) {
+            renderChannelSidebar(data.channels);
+        }
+
+        hubState.cachedMessages = Array.isArray(data.messages) ? data.messages : [];
+        if (showFeedback) showHubToast('Synced ' + hubState.cachedMessages.length + ' message(s)');
+        renderCachedChatMessages();
+    } catch (err) {
+        updateNetworkStatusUI(false);
+        if (errBanner) {
+            errBanner.textContent = 'Chat Sync Error: ' + err.message;
+            errBanner.classList.remove('hidden');
+        }
+    }
+}
+
+async function sendChatMessage(event) {
+    event.preventDefault();
+    if (!hubState.user) {
+        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        showHubToast('Please sign in first', true);
+        return;
+    }
+
+    const input = document.getElementById('chat-message-input');
+    const btn = document.getElementById('btn-send-chat');
+    const errBanner = document.getElementById('chat-error-banner');
+    const body = String(input?.value || '').trim();
+    if (!body) return;
+
+    const payload = {
+        action: 'post_message',
+        group_id: hubState.user.group_id,
+        scope: 'group',
+        channel: hubState.activeChannel,
+        body
+    };
+
+    if (hubState.replyTarget) {
+        payload.reply_to_id = hubState.replyTarget.id;
+        payload.reply_preview = '@' + hubState.replyTarget.author + ': ' + hubState.replyTarget.preview;
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/messages', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+
+        if (res.status === 401) {
+            logoutOperatorSession();
+            showHubToast('Session expired — please sign in again', true);
+            return;
+        }
+
+        if (!res.ok) {
+            const msg = data.error || data.detail || 'Failed to send message';
+            if (errBanner) {
+                errBanner.textContent = 'Send Error: ' + msg;
+                errBanner.classList.remove('hidden');
+            }
+            showHubToast(msg, true);
+            return;
+        }
+
+        if (errBanner) errBanner.classList.add('hidden');
+        if (input) input.value = '';
+        clearChatReply();
+        await loadChannelMessages(false);
+        const feed = document.getElementById('chat-messages-feed');
+        if (feed) feed.scrollTop = feed.scrollHeight;
+    } catch {
+        showHubToast('Offline: Cannot send chat message right now', true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function requestDeleteChatMessage(messageId) {
+    hubState.pendingDeleteMsgId = Number(messageId);
+    renderCachedChatMessages();
+}
+
+function cancelDeleteChatMessage() {
+    hubState.pendingDeleteMsgId = null;
+    renderCachedChatMessages();
+}
+
+async function confirmDeleteChatMessage(messageId) {
+    if (!messageId || !hubState.user) return;
+    hubState.pendingDeleteMsgId = null;
+
+    try {
+        const res = await fetch('/api/messages?id=' + encodeURIComponent(messageId), {
+            method: 'DELETE',
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+            showHubToast(data.error || 'Could not delete message', true);
+            return;
+        }
+
+        await Promise.all([loadChannelMessages(false), loadCaptainAndPublicFeeds(false)]);
+        showHubToast('Entry deleted');
+    } catch {
+        showHubToast('Unable to delete message', true);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 7. TEAM CAPTAINS, ROSTER ROLE ASSIGNMENT & CROSS-TEAM PUBLIC FEED
+// ----------------------------------------------------------------------------
+async function refreshGroupRoster() {
+    if (!hubState.user) return;
+    try {
+        const res = await fetch('/api/me', {
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.roster)) {
+            hubState.roster = data.roster;
+            renderGroupRoster();
+        }
+    } catch {
+        // Ignore
+    }
+}
+
+function renderGroupRoster() {
+    renderDashboardHome();
+    renderChatMembersPanel();
+
+    const dashList = document.getElementById('dash-roster-list');
+    const dashCount = document.getElementById('dash-roster-count');
+    if (dashCount) {
+        const n = hubState.roster.length;
+        dashCount.textContent = n ? `${n} member${n === 1 ? '' : 's'} in team` : 'No members loaded';
+    }
+    if (dashList) {
+        if (!hubState.roster.length) {
+            dashList.innerHTML = '<div class="glass-well p-3 text-center text-xs text-slate-400">Sign in to view your team roster.</div>';
+        } else {
+            dashList.innerHTML = hubState.roster.map((m) => {
+                const bg = avatarColorForUser(m.username);
+                const initials = String(m.username || 'OP').slice(0, 2).toUpperCase();
+                const badgeClass = m.role === 'ADMIN'
+                    ? 'text-amber-300 border-amber-400/40 bg-amber-500/15'
+                    : m.role === 'CAPTAIN'
+                        ? 'text-emerald-300 border-emerald-400/40 bg-emerald-500/15'
+                        : 'text-slate-300 border-white/15 bg-black/30';
+                return `<div class="glass-well px-3 py-2 flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="discord-avatar" style="background:${bg};width:30px;height:30px;font-size:0.65rem">${escapeHtml(initials)}</span>
+                        <span class="font-mono-tech text-xs font-bold text-white truncate">@${escapeHtml(m.username)}</span>
+                    </div>
+                    <span class="px-2 py-0.5 rounded border font-mono-tech text-[10px] font-bold ${badgeClass}">${escapeHtml(m.role)}</span>
+                </div>`;
+            }).join('');
+        }
+    }
+
+    const listEl = document.getElementById('group-roster-list');
+    if (!listEl) return;
+
+    const isAdmin = hubState.user && hubState.user.role === 'ADMIN';
+    if (!hubState.roster.length) {
+        listEl.innerHTML = '<div class="glass-well p-3 text-center font-mono-tech text-xs text-emerald-300/60">' +
+            'No operators found in your group roster.' +
+            '</div>';
+        return;
+    }
+
+    listEl.innerHTML = hubState.roster.map((member) => {
+        const roleBadgeClass = member.role === 'ADMIN'
+            ? 'text-amber-300 border-amber-400/50 bg-amber-500/15'
+            : member.role === 'CAPTAIN'
+                ? 'neon-text border-emerald-400/50 bg-emerald-500/20'
+                : 'text-emerald-200/75 border-emerald-500/25 bg-black/40';
+
+        let actionBtn = '';
+        if (isAdmin && member.username !== hubState.user.username) {
+            const safeUser = escapeHtml(member.username).replace(/'/g, '&#39;');
+            if (member.role === 'ADMIN') {
+                actionBtn = '<button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'MEMBER\')" class="btn-glass px-2.5 py-1 text-[10px] text-rose-300 border-rose-400/40">Demote</button>';
+            } else if (member.role === 'CAPTAIN') {
+                actionBtn = '<div class="flex gap-1.5"><button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'ADMIN\')" class="btn-glass px-2 py-1 text-[10px] text-amber-300 border-amber-400/40">Make Admin</button><button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'MEMBER\')" class="btn-glass px-2 py-1 text-[10px] text-rose-300 border-rose-400/40">Demote</button></div>';
+            } else {
+                actionBtn = '<div class="flex gap-1.5"><button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'CAPTAIN\')" class="btn-neon px-2 py-1 text-[10px]">Make Captain</button><button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'ADMIN\')" class="btn-glass px-2 py-1 text-[10px] text-amber-300 border-amber-400/40">Make Admin</button></div>';
+            }
+        }
+
+        return '<div class="glass-well px-3 py-2 flex items-center justify-between gap-2 font-mono-tech text-xs">' +
+            '<div class="flex items-center gap-2 min-w-0">' +
+                '<span class="font-bold text-white truncate">@' + escapeHtml(member.username) + '</span>' +
+                '<span class="px-2 py-0.5 rounded border text-[10px] font-bold ' + roleBadgeClass + '">' + escapeHtml(member.role) + '</span>' +
+            '</div>' +
+            actionBtn +
+        '</div>';
+    }).join('');
+}
+
+async function promoteOrDemoteOperator(targetUsername, newRole) {
+    if (!hubState.user || hubState.user.role !== 'ADMIN') return;
+    try {
+        const res = await fetch('/api/me', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                step: 'set_role',
+                targetUsername,
+                role: newRole
+            })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showHubToast(data.error || 'Could not update role', true);
+            return;
+        }
+        if (Array.isArray(data.roster)) {
+            hubState.roster = data.roster;
+            renderGroupRoster();
+        }
+        showHubToast('Updated @' + targetUsername + ' to ' + newRole);
+    } catch {
+        showHubToast('Network error updating operator role', true);
+    }
+}
+
+async function loadCaptainAndPublicFeeds(showFeedback = false) {
+    if (!hubState.user) return;
+
+    const captainForm = document.getElementById('captain-post-form');
+    const readonlyNotice = document.getElementById('captain-readonly-notice');
+    const canPostCaptain = hubState.user.role === 'ADMIN' || hubState.user.role === 'CAPTAIN';
+
+    if (captainForm) captainForm.classList.toggle('hidden', !canPostCaptain);
+    if (readonlyNotice) readonlyNotice.classList.toggle('hidden', canPostCaptain);
+
+    try {
+        const [capRes, pubRes] = await Promise.all([
+            fetch('/api/messages?scope=captain', { headers: getAuthHeaders(false), credentials: 'same-origin' }),
+            fetch('/api/messages?scope=public', { headers: getAuthHeaders(false), credentials: 'same-origin' })
+        ]);
+
+        if (capRes.ok) {
+            const capData = await capRes.json();
+            hubState.cachedCaptainFeed = Array.isArray(capData.messages) ? capData.messages : [];
+            renderCaptainFeedList();
+        }
+
+        if (pubRes.ok) {
+            const pubData = await pubRes.json();
+            hubState.cachedPublicFeed = Array.isArray(pubData.messages) ? pubData.messages : [];
+            renderPublicFeedList();
+        }
+
+        if (showFeedback) showHubToast('Synced Captain & Public feeds');
+    } catch {
+        // Ignore transient offline error
+    }
+}
+
+function renderCaptainFeedList() {
+    const listEl = document.getElementById('captain-feed-list');
+    if (!listEl) return;
+
+    if (!hubState.cachedCaptainFeed.length) {
+        listEl.innerHTML = '<div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">' +
+            'No Team Captain directives issued for Group ' + escapeHtml(hubState.user?.group_id || '') + ' yet.' +
+            '</div>';
+        return;
+    }
+
+    listEl.innerHTML = hubState.cachedCaptainFeed.map((m) => {
+        const msgId = Number(m.id);
+        const canDelete = (hubState.user && hubState.user.role === 'ADMIN') ||
+            (hubState.user && m.author_username.toLowerCase() === hubState.user.username.toLowerCase());
+        const delBtn = canDelete
+            ? '<button type="button" onclick="confirmDeleteChatMessage(' + msgId + ')" class="text-[10px] text-rose-300 hover:underline">Delete</button>'
+            : '';
+
+        return '<div class="glass-well p-3 border-emerald-400/35 space-y-1.5">' +
+            '<div class="flex items-center justify-between gap-2 font-mono-tech text-[11px]">' +
+                '<div>' +
+                    '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[9px] font-bold neon-text mr-1.5">' + escapeHtml(m.author_role || 'CAPTAIN') + '</span>' +
+                    '<span class="font-bold text-white">@' + escapeHtml(m.author_username) + '</span>' +
+                '</div>' +
+                '<div class="flex items-center gap-2">' +
+                    '<span class="text-[10px] text-emerald-300/55">' + escapeHtml(formatLocalTime(m.created_at)) + '</span>' +
+                    delBtn +
+                '</div>' +
+            '</div>' +
+            '<p class="text-xs text-emerald-50 leading-relaxed break-words">' + escapeHtml(m.body) + '</p>' +
+        '</div>';
+    }).join('');
+}
+
+function renderPublicFeedList() {
+    const listEl = document.getElementById('public-feed-list');
+    if (!listEl) return;
+
+    if (!hubState.cachedPublicFeed.length) {
+        listEl.innerHTML = '<div class="glass-well p-6 text-center font-mono-tech text-xs text-emerald-300/60">' +
+            'No public alliance broadcasts yet. Share your pit location or alliance status!' +
+            '</div>';
+        return;
+    }
+
+    const ordered = hubState.cachedPublicFeed.slice().reverse();
+    listEl.innerHTML = ordered.map((m) => {
+        const msgId = Number(m.id);
+        const isOwnGroup = hubState.user && String(m.group_id).toUpperCase() === String(hubState.user.group_id).toUpperCase();
+        const canDelete = isOwnGroup && (
+            hubState.user.role === 'ADMIN' ||
+            m.author_username.toLowerCase() === hubState.user.username.toLowerCase()
+        );
+        const delBtn = canDelete
+            ? '<button type="button" onclick="confirmDeleteChatMessage(' + msgId + ')" class="text-[10px] text-rose-300 hover:underline">Delete</button>'
+            : '';
+
+        return '<div class="glass-well p-3 space-y-1.5">' +
+            '<div class="flex items-center justify-between gap-2 font-mono-tech text-[11px]">' +
+                '<div class="flex items-center gap-1.5 min-w-0">' +
+                    '<span class="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-sky-300 font-bold text-[10px]">TEAM ' + escapeHtml(m.group_id) + '</span>' +
+                    '<span class="font-bold text-emerald-200 truncate">@' + escapeHtml(m.author_username) + '</span>' +
+                '</div>' +
+                '<div class="flex items-center gap-2 flex-shrink-0">' +
+                    '<span class="text-[10px] text-emerald-300/55">' + escapeHtml(formatLocalTime(m.created_at)) + '</span>' +
+                    delBtn +
+                '</div>' +
+            '</div>' +
+            '<p class="text-xs sm:text-sm text-emerald-50 leading-relaxed break-words">' + escapeHtml(m.body) + '</p>' +
+            renderReactionsRowHtml(msgId, m.reactions_json) +
+        '</div>';
+    }).join('');
+}
+
+async function postCaptainDirective(event) {
+    event.preventDefault();
+    if (!hubState.user) return;
+    const input = document.getElementById('captain-directive-input');
+    const btn = document.getElementById('btn-post-captain');
+    const body = String(input?.value || '').trim();
+    if (!body) return;
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/messages', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                action: 'post_message',
+                group_id: hubState.user.group_id,
+                scope: 'captain',
+                body
+            })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showHubToast(data.error || 'Could not post Captain directive', true);
+            return;
+        }
+        if (input) input.value = '';
+        await loadCaptainAndPublicFeeds(false);
+        renderPitWidgets();
+        showHubToast('Captain directive broadcasted');
+    } catch {
+        showHubToast('Network error posting directive', true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function postPublicFeedUpdate(event) {
+    event.preventDefault();
+    if (!hubState.user) return;
+    const input = document.getElementById('public-feed-input');
+    const btn = document.getElementById('btn-post-public');
+    const body = String(input?.value || '').trim();
+    if (!body) return;
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/messages', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                action: 'post_message',
+                group_id: hubState.user.group_id,
+                scope: 'public',
+                body
+            })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showHubToast(data.error || 'Could not post to Public Feed', true);
+            return;
+        }
+        if (input) input.value = '';
+        await loadCaptainAndPublicFeeds(false);
+        showHubToast('Posted to Public Alliance Feed');
+    } catch {
+        showHubToast('Network error posting to Public Feed', true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 8. CUSTOM PIT AREA WIDGET LAYOUT MAKER & KIOSK DISPLAY
+// ----------------------------------------------------------------------------
+function getPitLayoutStorageKey() {
+    const grp = hubState.user?.group_id || '17034';
+    return PIT_LAYOUT_KEY_PREFIX + '_' + grp;
+}
+
+function getPitStateStorageKey() {
+    const grp = hubState.user?.group_id || '17034';
+    return PIT_STATE_KEY_PREFIX + '_' + grp;
+}
+
+function loadPitLayoutState() {
+    try {
+        const rawLayout = localStorage.getItem(getPitLayoutStorageKey());
+        const parsedLayout = rawLayout ? JSON.parse(rawLayout) : null;
+        hubState.pit.widgets = Array.isArray(parsedLayout) && parsedLayout.length
+            ? parsedLayout
+            : JSON.parse(JSON.stringify(DEFAULT_PIT_WIDGETS));
+    } catch {
+        hubState.pit.widgets = JSON.parse(JSON.stringify(DEFAULT_PIT_WIDGETS));
+    }
+
+    try {
+        const rawState = localStorage.getItem(getPitStateStorageKey());
+        const parsedState = rawState ? JSON.parse(rawState) : null;
+        hubState.pit.batteries = Array.isArray(parsedState?.batteries) && parsedState.batteries.length
+            ? parsedState.batteries
+            : JSON.parse(JSON.stringify(DEFAULT_PIT_BATTERIES));
+        hubState.pit.checklist = Array.isArray(parsedState?.checklist) && parsedState.checklist.length
+            ? parsedState.checklist
+            : JSON.parse(JSON.stringify(DEFAULT_PIT_CHECKLIST));
+    } catch {
+        hubState.pit.batteries = JSON.parse(JSON.stringify(DEFAULT_PIT_BATTERIES));
+        hubState.pit.checklist = JSON.parse(JSON.stringify(DEFAULT_PIT_CHECKLIST));
+    }
+}
+
+function savePitLayoutState() {
+    try {
+        localStorage.setItem(getPitLayoutStorageKey(), JSON.stringify(hubState.pit.widgets));
+        localStorage.setItem(getPitStateStorageKey(), JSON.stringify({
+            batteries: hubState.pit.batteries,
+            checklist: hubState.pit.checklist
+        }));
+    } catch {
+        // Ignore storage errors
+    }
+}
+
+function addPitWidget(type) {
+    const allowed = new Set(['timer', 'batteries', 'checklist', 'captains', 'scouting', 'chat']);
+    if (!allowed.has(type)) return;
+    hubState.pit.widgets.push({
+        id: 'w_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        type,
+        span: 6
+    });
+    savePitLayoutState();
+    renderPitWidgets();
+    showHubToast('Added ' + type.toUpperCase() + ' widget to Pit Layout');
+}
+
+function movePitWidget(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= hubState.pit.widgets.length) return;
+    const temp = hubState.pit.widgets[index];
+    hubState.pit.widgets[index] = hubState.pit.widgets[target];
+    hubState.pit.widgets[target] = temp;
+    savePitLayoutState();
+    renderPitWidgets();
+}
+
+function togglePitWidgetSpan(index) {
+    const w = hubState.pit.widgets[index];
+    if (!w) return;
+    w.span = w.span === 12 ? 6 : 12;
+    savePitLayoutState();
+    renderPitWidgets();
+}
+
+function removePitWidget(index) {
+    hubState.pit.widgets.splice(index, 1);
+    savePitLayoutState();
+    renderPitWidgets();
+}
+
+function resetPitLayoutDefault() {
+    hubState.pit.widgets = JSON.parse(JSON.stringify(DEFAULT_PIT_WIDGETS));
+    savePitLayoutState();
+    renderPitWidgets();
+    showHubToast('Pit Layout reset to default');
+}
+
+function togglePitKioskMode() {
+    hubState.pit.kiosk = !hubState.pit.kiosk;
+    document.body.classList.toggle('pit-kiosk-active', hubState.pit.kiosk);
+    const exitBar = document.getElementById('pit-kiosk-exit-bar');
+    if (exitBar) exitBar.classList.toggle('hidden', !hubState.pit.kiosk);
+    renderPitWidgets();
+}
+
+function formatCountdownMMSS(totalSec) {
+    const s = Math.max(0, Math.floor(totalSec));
+    const mins = Math.floor(s / 60);
+    const secs = s % 60;
+    return String(mins).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+}
+
+function pitTimerAction(action) {
+    if (action === 'start') {
+        if (hubState.pit.timerRunning) return;
+        hubState.pit.timerRunning = true;
+        hubState.pit.timerInterval = setInterval(() => {
+            if (hubState.pit.timerSeconds > 0) {
+                hubState.pit.timerSeconds--;
+                const disp = document.getElementById('pit-timer-display');
+                if (disp) disp.textContent = formatCountdownMMSS(hubState.pit.timerSeconds);
+            } else {
+                pitTimerAction('pause');
+                showHubToast('MATCH TIME EXPIRED // QUEUE UP!', true);
+            }
+        }, 1000);
+    } else if (action === 'pause') {
+        hubState.pit.timerRunning = false;
+        if (hubState.pit.timerInterval) clearInterval(hubState.pit.timerInterval);
+    } else if (action === 'reset_match') {
+        pitTimerAction('pause');
+        hubState.pit.timerSeconds = 150;
+    } else if (action === 'reset_turnaround') {
+        pitTimerAction('pause');
+        hubState.pit.timerSeconds = 300;
+    }
+    renderPitWidgets();
+}
+
+function cycleBatteryStatus(idx) {
+    const bat = hubState.pit.batteries[idx];
+    if (!bat) return;
+    const order = [
+        { status: 'CHARGED', volts: '13.4V' },
+        { status: 'READY', volts: '13.1V' },
+        { status: 'IN ROBOT', volts: '12.9V' },
+        { status: 'CHARGING', volts: '12.5V' },
+        { status: 'COOLING', volts: '12.1V' }
+    ];
+    const curIdx = order.findIndex((o) => o.status === bat.status);
+    const next = order[(curIdx + 1) % order.length];
+    bat.status = next.status;
+    bat.volts = next.volts;
+    savePitLayoutState();
+    renderPitWidgets();
+}
+
+function togglePitCheckItem(idx) {
+    const item = hubState.pit.checklist[idx];
+    if (!item) return;
+    item.done = !item.done;
+    savePitLayoutState();
+    renderPitWidgets();
+}
+
+function resetPitChecklist() {
+    hubState.pit.checklist.forEach((item) => { item.done = false; });
+    savePitLayoutState();
+    renderPitWidgets();
+}
+
+function renderPitWidgetBody(type) {
+    if (type === 'timer') {
+        return '<div class="space-y-3 text-center font-mono-tech">' +
+            '<div id="pit-timer-display" class="text-4xl sm:text-5xl font-extrabold neon-text tracking-wider py-2">' +
+                formatCountdownMMSS(hubState.pit.timerSeconds) +
+            '</div>' +
+            '<div class="flex flex-wrap items-center justify-center gap-2 text-xs">' +
+                '<button type="button" onclick="pitTimerAction(\'start\')" class="btn-neon px-3 py-2">Start</button>' +
+                '<button type="button" onclick="pitTimerAction(\'pause\')" class="btn-glass px-3 py-2">Pause</button>' +
+                '<button type="button" onclick="pitTimerAction(\'reset_match\')" class="btn-glass px-3 py-2">2:30 Match</button>' +
+                '<button type="button" onclick="pitTimerAction(\'reset_turnaround\')" class="btn-glass px-3 py-2">5:00 Pit Turn</button>' +
+            '</div>' +
+        '</div>';
+    }
+
+    if (type === 'batteries') {
+        const rows = hubState.pit.batteries.map((b, idx) => {
+            const color = b.status === 'CHARGED' || b.status === 'READY'
+                ? 'text-emerald-300 border-emerald-400/40'
+                : b.status === 'IN ROBOT'
+                    ? 'text-sky-300 border-sky-400/40'
+                    : 'text-amber-300 border-amber-400/40';
+            return '<button type="button" onclick="cycleBatteryStatus(' + idx + ')" class="glass-well p-3 flex items-center justify-between font-mono-tech text-xs hover:border-emerald-400/60 transition-colors">' +
+                '<span class="font-extrabold text-white">' + escapeHtml(b.id) + '</span>' +
+                '<span class="text-emerald-200/80">' + escapeHtml(b.volts) + '</span>' +
+                '<span class="px-2 py-0.5 rounded border text-[10px] font-bold ' + color + '">' + escapeHtml(b.status) + '</span>' +
+            '</button>';
+        }).join('');
+        return '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">' + rows + '</div>' +
+            '<div class="font-mono-tech text-[10px] text-emerald-300/60 pt-1">Tap any battery pack to cycle pit charge status.</div>';
+    }
+
+    if (type === 'checklist') {
+        const itemsHtml = hubState.pit.checklist.map((item, idx) => {
+            return '<button type="button" onclick="togglePitCheckItem(' + idx + ')" class="w-full text-left glass-well px-3 py-2 flex items-center gap-2.5 font-mono-tech text-xs">' +
+                '<span class="w-4 h-4 rounded border flex items-center justify-center flex-shrink-0 ' +
+                    (item.done ? 'bg-emerald-500 border-emerald-300 text-black font-extrabold' : 'border-emerald-500/40') + '">' +
+                    (item.done ? 'OK' : '') +
+                '</span>' +
+                '<span class="' + (item.done ? 'line-through text-emerald-300/50' : 'text-emerald-50') + '">' + escapeHtml(item.text) + '</span>' +
+            '</button>';
+        }).join('');
+        return '<div class="space-y-2">' + itemsHtml + '</div>' +
+            '<div class="flex justify-end pt-1">' +
+                '<button type="button" onclick="resetPitChecklist()" class="btn-glass px-2.5 py-1 text-[10px]">Reset Checklist</button>' +
+            '</div>';
+    }
+
+    if (type === 'captains') {
+        const directives = hubState.cachedCaptainFeed.slice(0, 4);
+        if (!directives.length) {
+            return '<div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">No Captain directives posted yet.</div>';
+        }
+        return '<div class="space-y-2">' + directives.map((d) =>
+            '<div class="glass-well p-2.5 font-mono-tech text-xs space-y-1">' +
+                '<div class="text-[10px] neon-text font-bold">@' + escapeHtml(d.author_username) + ' (' + escapeHtml(d.author_role) + ')</div>' +
+                '<div class="text-emerald-50">' + escapeHtml(d.body) + '</div>' +
+            '</div>'
+        ).join('') + '</div>';
+    }
+
+    if (type === 'scouting') {
+        const recent = hubState.cachedScoutingLogs.slice(0, 4);
+        if (!recent.length) {
+            return '<div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">No match scouting logs recorded yet.</div>';
+        }
+        return '<div class="space-y-2">' + recent.map((r) =>
+            '<div class="glass-well p-2.5 flex items-center justify-between font-mono-tech text-xs">' +
+                '<span><strong class="text-white">M' + escapeHtml(r.match_number) + '</strong> &bull; <span class="neon-text">#' + escapeHtml(r.team_number) + '</span> (' + escapeHtml(r.alliance) + ')</span>' +
+                '<span class="font-extrabold text-white">' + escapeHtml(r.total_points) + ' PTS</span>' +
+            '</div>'
+        ).join('') + '</div>';
+    }
+
+    // type === 'chat'
+    const recentChat = hubState.cachedMessages.slice(-4);
+    if (!recentChat.length) {
+        return '<div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">No messages in ' + escapeHtml(hubState.activeChannel) + ' yet.</div>';
+    }
+    return '<div class="space-y-2">' + recentChat.map((m) =>
+        '<div class="glass-well p-2.5 font-mono-tech text-xs">' +
+            '<span class="neon-text font-bold">@' + escapeHtml(m.author_username) + ':</span> ' +
+            '<span class="text-emerald-50">' + escapeHtml(m.body) + '</span>' +
+        '</div>'
+    ).join('') + '</div>';
+}
+
+function renderPitWidgets() {
+    const grid = document.getElementById('pit-widgets-grid');
+    if (!grid) return;
+
+    const titles = {
+        timer: '// MATCH & PIT TURNAROUND TIMER',
+        batteries: '// BATTERY VOLTAGE & QUEUE BAY',
+        checklist: '// PRE-MATCH ROBOT INSPECTION',
+        captains: '// CAPTAIN STRATEGY ORDERS',
+        scouting: '// LIVE MATCH SCOUTING FEED',
+        chat: '// LIVE GROUP CHANNEL FEED (' + hubState.activeChannel + ')'
+    };
+
+    if (!hubState.pit.widgets.length) {
+        grid.innerHTML = '<div class="col-span-full liquid-glass p-8 text-center font-mono-tech text-xs text-emerald-300/70">' +
+            'No widgets on your Pit Layout. Click any <strong class="text-emerald-300">+ ADD WIDGET</strong> button above to build your pit display.' +
+            '</div>';
+        return;
+    }
+
+    grid.innerHTML = hubState.pit.widgets.map((w, idx) => {
+        const spanClass = w.span === 12 ? 'md:col-span-2 lg:col-span-12' : 'md:col-span-1 lg:col-span-6';
+        const controlsHtml = hubState.pit.kiosk
+            ? ''
+            : '<div class="flex items-center gap-1 font-mono-tech text-[10px]">' +
+                '<button type="button" onclick="movePitWidget(' + idx + ', -1)" class="btn-glass px-2 py-1" title="Move Up/Left">&uarr;</button>' +
+                '<button type="button" onclick="movePitWidget(' + idx + ', 1)" class="btn-glass px-2 py-1" title="Move Down/Right">&darr;</button>' +
+                '<button type="button" onclick="togglePitWidgetSpan(' + idx + ')" class="btn-glass px-2 py-1" title="Toggle Half/Full Width">' + (w.span === 12 ? '1/2' : 'FULL') + '</button>' +
+                '<button type="button" onclick="removePitWidget(' + idx + ')" class="btn-glass px-2 py-1 text-rose-300 border-rose-400/40" title="Remove Widget">&times;</button>' +
+              '</div>';
+
+        return '<div class="' + spanClass + ' liquid-glass p-4 sm:p-5 space-y-3">' +
+            '<div class="flex items-center justify-between gap-2 border-b border-emerald-500/20 pb-2.5">' +
+                '<h3 class="font-mono-tech text-xs sm:text-sm font-extrabold neon-text">' + escapeHtml(titles[w.type] || w.type.toUpperCase()) + '</h3>' +
+                controlsHtml +
+            '</div>' +
+            renderPitWidgetBody(w.type) +
+        '</div>';
+    }).join('');
+}
+
+// ----------------------------------------------------------------------------
+// 9. SHARED ENGINEERING NOTEBOOKS (DAILY WORK DOC VIEWER & EDITOR)
+// ----------------------------------------------------------------------------
+function todayIsoLocal() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+async function loadNotebookEntries(showToast = false) {
+    if (!hubState.user) {
+        renderNotebooksList();
+        return;
+    }
+
+    const params = new URLSearchParams();
+    if (hubState.notebooks.category && hubState.notebooks.category !== 'ALL') {
+        params.set('category', hubState.notebooks.category);
+    }
+    if (hubState.notebooks.search) {
+        params.set('q', hubState.notebooks.search);
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+
+    try {
+        const res = await fetch('/api/notebooks' + qs, {
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        if (res.status === 401) {
+            logoutOperatorSession();
+            return;
+        }
+        const contentType = res.headers.get('Content-Type') || '';
+        const data = contentType.includes('application/json') ? await res.json() : null;
+        if (!res.ok || !data) {
+            showHubToast(data?.error || `Unable to load notebooks (HTTP ${res.status})`, true);
+            return;
+        }
+
+        hubState.notebooks.entries = Array.isArray(data.entries) ? data.entries : [];
+        if (hubState.notebooks.selectedId) {
+            const stillExists = hubState.notebooks.entries.some((e) => e.id === hubState.notebooks.selectedId);
+            if (!stillExists) hubState.notebooks.selectedId = hubState.notebooks.entries[0]?.id ?? null;
+        } else if (hubState.notebooks.entries.length > 0) {
+            hubState.notebooks.selectedId = hubState.notebooks.entries[0].id;
+        }
+
+        renderNotebooksList();
+        if (hubState.notebooks.editingId === null && document.getElementById('notebook-editor-form')?.classList.contains('hidden')) {
+            renderNotebookViewer();
+        }
+        if (showToast) showHubToast('Notebooks synced from D1');
+    } catch {
+        showHubToast('Offline: unable to reach /api/notebooks', true);
+    }
+}
+
+function filterNotebooksByCategory(category) {
+    hubState.notebooks.category = category || 'ALL';
+    document.querySelectorAll('#notebook-category-filters [data-nb-cat]').forEach((btn) => {
+        setButtonActiveNeon(btn, btn.getAttribute('data-nb-cat') === hubState.notebooks.category);
+    });
+    loadNotebookEntries(false);
+}
+
+function onNotebookSearchInput(value) {
+    hubState.notebooks.search = String(value || '').trim();
+    if (hubState.notebooks.searchTimer) clearTimeout(hubState.notebooks.searchTimer);
+    hubState.notebooks.searchTimer = setTimeout(() => {
+        loadNotebookEntries(false);
+    }, 240);
+}
+
+function selectNotebookEntry(id) {
+    hubState.notebooks.selectedId = Number(id);
+    hubState.notebooks.editingId = null;
+    hubState.notebooks.editingRevision = null;
+    document.getElementById('notebook-editor-form')?.classList.add('hidden');
+    document.getElementById('notebook-viewer-pane')?.classList.remove('hidden');
+    renderNotebooksList();
+    renderNotebookViewer();
+}
+
+function renderNotebooksList() {
+    const listEl = document.getElementById('notebook-list');
+    if (!listEl) return;
+
+    if (!hubState.user) {
+        listEl.innerHTML = '<div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">Sign in to view team notebook entries.</div>';
+        return;
+    }
+
+    const entries = hubState.notebooks.entries || [];
+    if (!entries.length) {
+        listEl.innerHTML = '<div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">No entries match this filter. Click + New Entry to log today\'s work.</div>';
+        return;
+    }
+
+    listEl.innerHTML = entries.map((e) => {
+        const isSelected = Number(e.id) === Number(hubState.notebooks.selectedId);
+        const borderCls = isSelected ? 'border-emerald-400/70 bg-emerald-500/10' : 'border-white/10 hover:border-emerald-400/35';
+        const pinBadge = e.is_pinned
+            ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[9px] font-bold neon-text">PIN</span>'
+            : '';
+        return '<button type="button" onclick="selectNotebookEntry(' + Number(e.id) + ')" class="w-full text-left glass-well p-3 border transition ' + borderCls + ' space-y-1">' +
+            '<div class="flex items-center justify-between gap-2 font-mono-tech text-[10px] text-emerald-300/75">' +
+                '<div class="flex items-center gap-1.5">' + pinBadge + '<span>' + escapeHtml(e.entry_date) + '</span><span>&bull;</span><span>' + escapeHtml(e.category) + '</span></div>' +
+                '<span>r' + Number(e.revision || 1) + '</span>' +
+            '</div>' +
+            '<div class="text-xs sm:text-sm font-bold text-white truncate">' + escapeHtml(e.title) + '</div>' +
+            '<div class="font-mono-tech text-[10px] text-emerald-200/60 truncate">By @' + escapeHtml(e.author_username) +
+                (e.last_edited_by_username && e.last_edited_by_username !== e.author_username
+                    ? ' &bull; edited by @' + escapeHtml(e.last_edited_by_username)
+                    : '') +
+            '</div>' +
+        '</button>';
+    }).join('');
+}
+
+function renderNotebookViewer() {
+    const pane = document.getElementById('notebook-viewer-pane');
+    if (!pane) return;
+
+    const entry = (hubState.notebooks.entries || []).find((e) => Number(e.id) === Number(hubState.notebooks.selectedId));
+    if (!entry) {
+        pane.innerHTML = '<div class="glass-well p-8 text-center space-y-2">' +
+            '<div class="font-mono-tech text-xs neon-text font-bold">// NO ENTRY SELECTED</div>' +
+            '<p class="text-xs text-emerald-100/70">Select a notebook entry on the left to read it, or click <strong class="text-white">+ New Entry</strong> to record today\'s work.</p>' +
+            '</div>';
+        return;
+    }
+
+    const canPin = hubState.user && ['CAPTAIN', 'ADMIN'].includes(hubState.user.role);
+    const canDelete = hubState.user && (hubState.user.role === 'ADMIN' ||
+        String(entry.author_username || '').toLowerCase() === String(hubState.user.username || '').toLowerCase());
+
+    const tagsHtml = Array.isArray(entry.tags) && entry.tags.length
+        ? '<div class="flex flex-wrap gap-1.5">' + entry.tags.map((t) =>
+            '<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 font-mono-tech text-[10px] text-emerald-200">#' + escapeHtml(t) + '</span>'
+          ).join('') + '</div>'
+        : '';
+
+    pane.innerHTML = '<div class="space-y-4">' +
+        '<div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 border-b border-emerald-500/20 pb-3">' +
+            '<div class="space-y-1.5 min-w-0">' +
+                '<div class="flex flex-wrap items-center gap-2 font-mono-tech text-[11px] text-emerald-300/80">' +
+                    (entry.is_pinned ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[9px] font-bold neon-text">PINNED</span>' : '') +
+                    '<span>' + escapeHtml(entry.entry_date) + '</span>' +
+                    '<span class="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-[10px] text-white">' + escapeHtml(entry.category) + '</span>' +
+                    '<span>Rev ' + Number(entry.revision || 1) + '</span>' +
+                '</div>' +
+                '<h3 class="text-lg sm:text-xl font-extrabold text-white break-words">' + escapeHtml(entry.title) + '</h3>' +
+                '<div class="font-mono-tech text-[11px] text-emerald-200/65">Created by @' + escapeHtml(entry.author_username) +
+                    ' &bull; Last edited by @' + escapeHtml(entry.last_edited_by_username) +
+                    ' (' + escapeHtml(formatLocalTime(entry.updated_at)) + ')</div>' +
+            '</div>' +
+            '<div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">' +
+                '<button type="button" onclick="startEditNotebookEntry(' + Number(entry.id) + ')" class="btn-neon px-3 py-1.5 text-xs">Edit</button>' +
+                (canPin ? '<button type="button" onclick="togglePinNotebookEntry(' + Number(entry.id) + ')" class="btn-glass px-3 py-1.5 text-xs">' + (entry.is_pinned ? 'Unpin' : 'Pin') + '</button>' : '') +
+                (canDelete ? '<button type="button" onclick="deleteNotebookEntry(' + Number(entry.id) + ')" class="btn-glass px-3 py-1.5 text-xs text-rose-300 border-rose-400/40">Delete</button>' : '') +
+            '</div>' +
+        '</div>' +
+        tagsHtml +
+        '<div class="nb-doc-surface p-5 sm:p-7 rounded-xl border border-emerald-400/20 bg-[#0b110f] text-sm text-emerald-50/95 leading-relaxed break-words">' +
+            (entry.body_format === 'html' && entry.body_html
+                ? sanitizeDocHtmlClient(entry.body_html)
+                : '<p class="whitespace-pre-wrap">' + escapeHtml(entry.body) + '</p>') +
+        '</div>' +
+    '</div>';
+}
+
+function sanitizeDocHtmlClient(rawHtml) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(String(rawHtml || ''), 'text/html');
+    const allowedTags = new Set(['P', 'BR', 'DIV', 'SPAN', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'H1', 'H2', 'H3', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE', 'CODE', 'HR', 'A']);
+    const walk = (node) => {
+        Array.from(node.childNodes).forEach((child) => {
+            if (child.nodeType === 1) {
+                if (!allowedTags.has(child.tagName)) {
+                    const text = doc.createTextNode(child.textContent || '');
+                    child.replaceWith(text);
+                    return;
+                }
+                Array.from(child.attributes).forEach((attr) => {
+                    const name = attr.name.toLowerCase();
+                    if (child.tagName === 'A' && name === 'href') {
+                        if (!/^https?:\/\//i.test(attr.value) && !/^mailto:/i.test(attr.value)) {
+                            child.removeAttribute('href');
+                        } else {
+                            child.setAttribute('target', '_blank');
+                            child.setAttribute('rel', 'noopener noreferrer');
+                        }
+                    } else if (name === 'style') {
+                        // Only keep safe text-align / color / background-color
+                        const safe = attr.value.split(';')
+                            .map((s) => s.trim())
+                            .filter((s) => /^(text-align|color|background-color)\s*:/i.test(s))
+                            .join('; ');
+                        if (safe) child.setAttribute('style', safe);
+                        else child.removeAttribute('style');
+                    } else if (name !== 'target' && name !== 'rel') {
+                        child.removeAttribute(attr.name);
+                    }
+                });
+                walk(child);
+            } else if (child.nodeType === 8) {
+                child.remove();
+            }
+        });
+    };
+    walk(doc.body);
+    return doc.body.innerHTML;
+}
+
+function execDocCmd(cmd, value = null) {
+    const editor = document.getElementById('notebook-doc-editor');
+    if (!editor) return;
+    editor.focus();
+    try {
+        document.execCommand(cmd, false, value);
+    } catch {
+        // Ignore unsupported browser commands
+    }
+    updateNotebookDocStats();
+}
+
+function execDocBlock(tag) {
+    execDocCmd('formatBlock', tag);
+}
+
+function insertDocLink() {
+    const url = prompt('Enter URL (https://...):');
+    if (!url || !/^https?:\/\//i.test(url.trim())) {
+        if (url) showHubToast('Links must start with http:// or https://', true);
+        return;
+    }
+    execDocCmd('createLink', url.trim());
+}
+
+function updateNotebookDocStats() {
+    const editor = document.getElementById('notebook-doc-editor');
+    const el = document.getElementById('notebook-doc-stats');
+    if (!editor || !el) return;
+    const text = (editor.innerText || '').trim();
+    const words = text ? text.split(/\s+/).length : 0;
+    el.textContent = words + (words === 1 ? ' word' : ' words') + ' · ' + text.length + ' chars';
+}
+
+function printCurrentNotebookDoc() {
+    window.print();
+}
+
+function startNewNotebookEntry() {
+    if (!hubState.user) {
+        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        showHubToast('Please sign in first', true);
+        return;
+    }
+    hubState.notebooks.editingId = null;
+    hubState.notebooks.editingRevision = null;
+
+    document.getElementById('notebook-editor-eyebrow').textContent = '// NEW GOOGLE-DOCS STYLE ENTRY';
+    document.getElementById('notebook-editor-heading').textContent = 'Record Daily Work';
+    document.getElementById('notebook-entry-date').value = todayIsoLocal();
+    document.getElementById('notebook-entry-category').value =
+        hubState.notebooks.category && hubState.notebooks.category !== 'ALL' ? hubState.notebooks.category : 'BUILD';
+    document.getElementById('notebook-entry-title').value = '';
+    document.getElementById('notebook-entry-tags').value = '';
+    const docEditor = document.getElementById('notebook-doc-editor');
+    if (docEditor) docEditor.innerHTML = '';
+    updateNotebookDocStats();
+    document.getElementById('notebook-editor-error')?.classList.add('hidden');
+
+    document.getElementById('notebook-viewer-pane')?.classList.add('hidden');
+    document.getElementById('notebook-editor-form')?.classList.remove('hidden');
+    document.getElementById('notebook-entry-title')?.focus();
+}
+
+function startEditNotebookEntry(id) {
+    const entry = (hubState.notebooks.entries || []).find((e) => Number(e.id) === Number(id));
+    if (!entry) return;
+
+    hubState.notebooks.editingId = entry.id;
+    hubState.notebooks.editingRevision = Number(entry.revision || 1);
+
+    document.getElementById('notebook-editor-eyebrow').textContent = '// EDITING DOC (REV ' + hubState.notebooks.editingRevision + ')';
+    document.getElementById('notebook-editor-heading').textContent = entry.title;
+    document.getElementById('notebook-entry-date').value = entry.entry_date;
+    document.getElementById('notebook-entry-category').value = entry.category;
+    document.getElementById('notebook-entry-title').value = entry.title;
+    document.getElementById('notebook-entry-tags').value = Array.isArray(entry.tags) ? entry.tags.join(', ') : '';
+    const docEditor = document.getElementById('notebook-doc-editor');
+    if (docEditor) {
+        docEditor.innerHTML = entry.body_format === 'html' && entry.body_html
+            ? sanitizeDocHtmlClient(entry.body_html)
+            : '<p>' + escapeHtml(entry.body || '').replace(/\n/g, '<br>') + '</p>';
+    }
+    updateNotebookDocStats();
+    document.getElementById('notebook-editor-error')?.classList.add('hidden');
+
+    document.getElementById('notebook-viewer-pane')?.classList.add('hidden');
+    document.getElementById('notebook-editor-form')?.classList.remove('hidden');
+    docEditor?.focus();
+}
+
+function cancelNotebookEdit() {
+    hubState.notebooks.editingId = null;
+    hubState.notebooks.editingRevision = null;
+    document.getElementById('notebook-editor-form')?.classList.add('hidden');
+    document.getElementById('notebook-viewer-pane')?.classList.remove('hidden');
+    renderNotebookViewer();
+}
+
+async function saveNotebookEntry(event) {
+    event.preventDefault();
+    const errBox = document.getElementById('notebook-editor-error');
+    const btn = document.getElementById('btn-save-notebook');
+    if (errBox) errBox.classList.add('hidden');
+
+    const docEditor = document.getElementById('notebook-doc-editor');
+    const bodyHtml = docEditor ? docEditor.innerHTML.trim() : '';
+    const bodyText = docEditor ? (docEditor.innerText || '').trim() : '';
+
+    if (!bodyText) {
+        if (errBox) {
+            errBox.textContent = 'Document body cannot be empty.';
+            errBox.classList.remove('hidden');
+        }
+        return;
+    }
+
+    const isEdit = hubState.notebooks.editingId !== null;
+    const payload = {
+        entry_date: document.getElementById('notebook-entry-date')?.value || todayIsoLocal(),
+        category: document.getElementById('notebook-entry-category')?.value || 'GENERAL',
+        title: String(document.getElementById('notebook-entry-title')?.value || '').trim(),
+        tags: String(document.getElementById('notebook-entry-tags')?.value || '').trim(),
+        body: bodyText,
+        body_html: bodyHtml
+    };
+    if (isEdit) {
+        payload.id = hubState.notebooks.editingId;
+        payload.expected_revision = hubState.notebooks.editingRevision;
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/notebooks', {
+            method: isEdit ? 'PUT' : 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+        });
+        if (res.status === 401) {
+            logoutOperatorSession();
+            return;
+        }
+        const contentType = res.headers.get('Content-Type') || '';
+        const data = contentType.includes('application/json') ? await res.json() : null;
+        if (!res.ok) {
+            if (errBox) {
+                errBox.textContent = data?.error || `Failed to save entry (HTTP ${res.status}).`;
+                errBox.classList.remove('hidden');
+            }
+            return;
+        }
+
+        hubState.notebooks.selectedId = data?.entry?.id ?? data?.id ?? hubState.notebooks.selectedId;
+        hubState.notebooks.editingId = null;
+        hubState.notebooks.editingRevision = null;
+        document.getElementById('notebook-editor-form')?.classList.add('hidden');
+        document.getElementById('notebook-viewer-pane')?.classList.remove('hidden');
+
+        showHubToast(isEdit ? 'Notebook entry updated!' : 'Notebook entry saved!');
+        await loadNotebookEntries(false);
+    } catch {
+        if (errBox) {
+            errBox.textContent = 'Network error while saving entry.';
+            errBox.classList.remove('hidden');
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function togglePinNotebookEntry(id) {
+    const entry = (hubState.notebooks.entries || []).find((e) => Number(e.id) === Number(id));
+    if (!entry) return;
+    try {
+        const res = await fetch('/api/notebooks', {
+            method: 'PATCH',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({ id: entry.id, is_pinned: !entry.is_pinned, expected_revision: entry.revision })
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok) {
+            showHubToast(data?.error || 'Unable to update pin state.', true);
+            return;
+        }
+        showHubToast(entry.is_pinned ? 'Entry unpinned' : 'Entry pinned');
+        await loadNotebookEntries(false);
+    } catch {
+        showHubToast('Network error while pinning entry.', true);
+    }
+}
+
+async function deleteNotebookEntry(id) {
+    if (!confirm('Delete this notebook entry permanently?')) return;
+    try {
+        const res = await fetch('/api/notebooks?id=' + encodeURIComponent(id), {
+            method: 'DELETE',
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok) {
+            showHubToast(data?.error || 'Unable to delete entry.', true);
+            return;
+        }
+        if (Number(hubState.notebooks.selectedId) === Number(id)) {
+            hubState.notebooks.selectedId = null;
+        }
+        showHubToast('Notebook entry deleted');
+        await loadNotebookEntries(false);
+    } catch {
+        showHubToast('Network error while deleting entry.', true);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 10. PORTFOLIOS (GOOGLE SLIDES-LIKE DECK EDITOR & PRESENTER)
+// ----------------------------------------------------------------------------
+function defaultPortfolioSlide(layout = 'title-body') {
+    return {
+        id: 's_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        layout,
+        title: layout === 'title' ? 'FTC Engineering Portfolio' : 'New Slide',
+        subtitle: layout === 'title' ? 'Team ' + (hubState.user?.group_id || '17034') + ' · 2026–2027 Season' : '',
+        body: layout === 'title' ? '' : 'Highlight key design decision\nShare test metric or outcome',
+        body2: '',
+        imageUrl: '',
+        bgColor: '#0b110f',
+        accentColor: '#34d399',
+        speakerNotes: ''
+    };
+}
+
+function getActivePortfolioDeck() {
+    return (hubState.portfolios.decks || []).find((d) => Number(d.id) === Number(hubState.portfolios.activeDeckId)) || null;
+}
+
+function getActivePortfolioSlide() {
+    const deck = getActivePortfolioDeck();
+    if (!deck || !Array.isArray(deck.slides) || !deck.slides.length) return null;
+    const idx = Math.max(0, Math.min(deck.slides.length - 1, hubState.portfolios.activeSlideIdx));
+    hubState.portfolios.activeSlideIdx = idx;
+    return deck.slides[idx];
+}
+
+function isLightHex(hex) {
+    const clean = String(hex || '').replace('#', '');
+    if (clean.length !== 6) return false;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return (r * 299 + g * 587 + b * 114) / 1000 > 160;
+}
+
+function renderBulletsHtml(raw, color) {
+    const lines = String(raw || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) return '';
+    return '<ul class="space-y-1.5 list-disc pl-5 text-left" style="color:' + color + ';">' +
+        lines.map((l) => '<li>' + escapeHtml(l) + '</li>').join('') + '</ul>';
+}
+
+function renderSlideMarkup(slide, isThumb = false) {
+    if (!slide) return '';
+    const light = isLightHex(slide.bgColor);
+    const fg = light ? '#0b110f' : '#f4f7f6';
+    const subFg = light ? '#334155' : 'rgba(209,250,229,0.78)';
+    const accent = slide.accentColor || '#34d399';
+    const align = slide.align === 'center' ? 'text-center' : slide.align === 'right' ? 'text-right' : 'text-left';
+    const sizeScale = slide.fontSize === 'compact' ? '0.88' : slide.fontSize === 'large' ? '1.16' : '1';
+    const tSize = isThumb ? 'text-[8px]' : 'text-xl sm:text-3xl';
+    const sSize = isThumb ? 'text-[6px]' : 'text-xs sm:text-sm';
+    const bSize = isThumb ? 'text-[6px] leading-tight' : 'text-xs sm:text-base leading-relaxed';
+    const footerHtml = !isThumb && slide.footer
+        ? '<div class="mt-auto pt-2 font-mono-tech text-[10px] opacity-60 truncate" style="color:' + subFg + ';">' + escapeHtml(slide.footer) + '</div>'
+        : '';
+    const wrapStyle = isThumb ? '' : 'font-size:' + sizeScale + 'em;';
+
+    if (slide.layout === 'title') {
+        return '<div class="w-full h-full flex flex-col items-center justify-center ' + align + ' gap-2 sm:gap-3" style="' + wrapStyle + '">' +
+            '<div class="w-12 sm:w-20 h-1 rounded-full" style="background:' + escapeHtml(accent) + ';"></div>' +
+            '<h3 class="' + tSize + ' font-extrabold tracking-tight" style="color:' + fg + ';">' + escapeHtml(slide.title || 'Untitled Slide') + '</h3>' +
+            (slide.subtitle ? '<p class="' + sSize + ' font-mono-tech" style="color:' + subFg + ';">' + escapeHtml(slide.subtitle) + '</p>' : '') +
+            (slide.body ? '<div class="' + bSize + ' mt-1" style="color:' + subFg + ';">' + escapeHtml(slide.body) + '</div>' : '') +
+            footerHtml +
+        '</div>';
+    }
+
+    if (slide.layout === 'two-column') {
+        return '<div class="w-full h-full flex flex-col gap-2 sm:gap-4 ' + align + '" style="' + wrapStyle + '">' +
+            '<div>' +
+                (slide.subtitle ? '<div class="' + sSize + ' font-mono-tech font-bold uppercase" style="color:' + escapeHtml(accent) + ';">' + escapeHtml(slide.subtitle) + '</div>' : '') +
+                '<h3 class="' + (isThumb ? 'text-[7px]' : 'text-lg sm:text-2xl') + ' font-extrabold" style="color:' + fg + ';">' + escapeHtml(slide.title || '') + '</h3>' +
+            '</div>' +
+            '<div class="grid grid-cols-2 gap-3 sm:gap-6 flex-1 ' + bSize + '">' +
+                '<div>' + renderBulletsHtml(slide.body, fg) + '</div>' +
+                '<div class="border-l pl-3 sm:pl-5" style="border-color:' + escapeHtml(accent) + '44;">' + renderBulletsHtml(slide.body2, fg) + '</div>' +
+            '</div>' +
+            footerHtml +
+        '</div>';
+    }
+
+    if (slide.layout === 'image-right') {
+        const safeImg = /^https:\/\//i.test(slide.imageUrl || '') || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(slide.imageUrl || '')
+            ? slide.imageUrl : '';
+        return '<div class="w-full h-full flex flex-col" style="' + wrapStyle + '">' +
+            '<div class="grid grid-cols-12 gap-3 sm:gap-6 items-center flex-1">' +
+                '<div class="col-span-7 flex flex-col gap-2 ' + align + '">' +
+                    (slide.subtitle ? '<div class="' + sSize + ' font-mono-tech font-bold uppercase" style="color:' + escapeHtml(accent) + ';">' + escapeHtml(slide.subtitle) + '</div>' : '') +
+                    '<h3 class="' + (isThumb ? 'text-[7px]' : 'text-lg sm:text-2xl') + ' font-extrabold" style="color:' + fg + ';">' + escapeHtml(slide.title || '') + '</h3>' +
+                    '<div class="' + bSize + '">' + renderBulletsHtml(slide.body, fg) + '</div>' +
+                '</div>' +
+                '<div class="col-span-5 h-full flex items-center justify-center">' +
+                    (safeImg
+                        ? '<img src="' + escapeHtml(safeImg) + '" alt="Slide visual" class="max-h-full max-w-full rounded-lg object-contain border border-white/15">'
+                        : '<div class="w-full aspect-square rounded-lg border border-dashed flex items-center justify-center font-mono-tech ' + (isThumb ? 'text-[5px]' : 'text-[11px]') + '" style="border-color:' + escapeHtml(accent) + '66;color:' + subFg + ';">Image URL</div>') +
+                '</div>' +
+            '</div>' +
+            footerHtml +
+        '</div>';
+    }
+
+    if (slide.layout === 'blank') {
+        return '<div class="w-full h-full flex flex-col justify-center ' + align + ' ' + bSize + '" style="color:' + fg + ';' + wrapStyle + '">' +
+            (slide.title ? '<h3 class="' + (isThumb ? 'text-[7px]' : 'text-lg sm:text-2xl') + ' font-extrabold mb-2">' + escapeHtml(slide.title) + '</h3>' : '') +
+            '<div class="whitespace-pre-wrap">' + escapeHtml(slide.body || '') + '</div>' +
+            footerHtml +
+        '</div>';
+    }
+
+    // Default: title-body
+    return '<div class="w-full h-full flex flex-col gap-2 sm:gap-4 ' + align + '" style="' + wrapStyle + '">' +
+        '<div class="border-l-2 sm:border-l-4 pl-2 sm:pl-4" style="border-color:' + escapeHtml(accent) + ';">' +
+            (slide.subtitle ? '<div class="' + sSize + ' font-mono-tech font-bold uppercase" style="color:' + escapeHtml(accent) + ';">' + escapeHtml(slide.subtitle) + '</div>' : '') +
+            '<h3 class="' + (isThumb ? 'text-[7px]' : 'text-lg sm:text-2xl') + ' font-extrabold" style="color:' + fg + ';">' + escapeHtml(slide.title || '') + '</h3>' +
+        '</div>' +
+        '<div class="flex-1 ' + bSize + '">' + renderBulletsHtml(slide.body, fg) + '</div>' +
+        footerHtml +
+    '</div>';
+}
+
+async function loadPortfolioDecks(showToast = false) {
+    if (!hubState.user) return;
+    try {
+        const res = await fetch('/api/portfolios', {
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        if (res.status === 401) {
+            logoutOperatorSession();
+            return;
+        }
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok || !data) {
+            showHubToast(data?.error || `Unable to load portfolios (HTTP ${res.status})`, true);
+            return;
+        }
+        hubState.portfolios.decks = Array.isArray(data.decks) ? data.decks : [];
+        if (hubState.portfolios.decks.length) {
+            const exists = hubState.portfolios.decks.some((d) => Number(d.id) === Number(hubState.portfolios.activeDeckId));
+            if (!exists) {
+                hubState.portfolios.activeDeckId = hubState.portfolios.decks[0].id;
+                hubState.portfolios.activeSlideIdx = 0;
+            }
+        } else {
+            hubState.portfolios.activeDeckId = null;
+            hubState.portfolios.activeSlideIdx = 0;
+        }
+        hubState.portfolios.dirty = false;
+        renderPortfolioStudio();
+        if (showToast) showHubToast('Portfolios synced from D1');
+    } catch {
+        showHubToast('Offline: unable to reach /api/portfolios', true);
+    }
+}
+
+async function createNewPortfolioDeck() {
+    if (!hubState.user) {
+        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        showHubToast('Please sign in first', true);
+        return;
+    }
+    const slides = [
+        defaultPortfolioSlide('title'),
+        {
+            ...defaultPortfolioSlide('title-body'),
+            title: 'Engineering Summary',
+            subtitle: 'Design & Iterations',
+            body: 'Goal: Fast, repeatable autonomous & TeleOp scoring\nApproach: Iterative CAD + weekly cycle testing'
+        }
+    ];
+    try {
+        const res = await fetch('/api/portfolios', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({ title: 'Team ' + hubState.user.group_id + ' Portfolio', slides })
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok || !data?.deck) {
+            showHubToast(data?.error || 'Could not create portfolio deck.', true);
+            return;
+        }
+        hubState.portfolios.decks.unshift(data.deck);
+        hubState.portfolios.activeDeckId = data.deck.id;
+        hubState.portfolios.activeSlideIdx = 0;
+        hubState.portfolios.dirty = false;
+        renderPortfolioStudio();
+        showHubToast('New portfolio deck created!');
+    } catch {
+        showHubToast('Network error creating deck.', true);
+    }
+}
+
+function selectPortfolioDeck(deckId) {
+    if (!deckId) return;
+    hubState.portfolios.activeDeckId = Number(deckId);
+    hubState.portfolios.activeSlideIdx = 0;
+    hubState.portfolios.dirty = false;
+    renderPortfolioStudio();
+}
+
+function onPortfolioTitleInput(value) {
+    const deck = getActivePortfolioDeck();
+    if (!deck) return;
+    deck.title = String(value || '').slice(0, 120);
+    hubState.portfolios.dirty = true;
+    const revEl = document.getElementById('portfolio-deck-rev');
+    if (revEl) revEl.textContent = 'Rev ' + (deck.revision || 1) + ' • Unsaved';
+}
+
+function selectPortfolioSlide(idx) {
+    const deck = getActivePortfolioDeck();
+    if (!deck) return;
+    hubState.portfolios.activeSlideIdx = Math.max(0, Math.min(deck.slides.length - 1, idx));
+    renderPortfolioStudio();
+}
+
+function addPortfolioSlide() {
+    const deck = getActivePortfolioDeck();
+    if (!deck) { createNewPortfolioDeck(); return; }
+    if (deck.slides.length >= 50) { showHubToast('Maximum 50 slides per deck.', true); return; }
+    const next = defaultPortfolioSlide('title-body');
+    deck.slides.splice(hubState.portfolios.activeSlideIdx + 1, 0, next);
+    hubState.portfolios.activeSlideIdx++;
+    hubState.portfolios.dirty = true;
+    renderPortfolioStudio();
+}
+
+function duplicatePortfolioSlide() {
+    const deck = getActivePortfolioDeck();
+    const slide = getActivePortfolioSlide();
+    if (!deck || !slide || deck.slides.length >= 50) return;
+    const copy = { ...slide, id: 's_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) };
+    deck.slides.splice(hubState.portfolios.activeSlideIdx + 1, 0, copy);
+    hubState.portfolios.activeSlideIdx++;
+    hubState.portfolios.dirty = true;
+    renderPortfolioStudio();
+}
+
+function movePortfolioSlide(delta) {
+    const deck = getActivePortfolioDeck();
+    if (!deck) return;
+    const i = hubState.portfolios.activeSlideIdx;
+    const j = i + delta;
+    if (j < 0 || j >= deck.slides.length) return;
+    [deck.slides[i], deck.slides[j]] = [deck.slides[j], deck.slides[i]];
+    hubState.portfolios.activeSlideIdx = j;
+    hubState.portfolios.dirty = true;
+    renderPortfolioStudio();
+}
+
+function deletePortfolioSlide() {
+    const deck = getActivePortfolioDeck();
+    if (!deck) return;
+    if (deck.slides.length <= 1) { showHubToast('A deck needs at least 1 slide.', true); return; }
+    deck.slides.splice(hubState.portfolios.activeSlideIdx, 1);
+    hubState.portfolios.activeSlideIdx = Math.max(0, hubState.portfolios.activeSlideIdx - 1);
+    hubState.portfolios.dirty = true;
+    renderPortfolioStudio();
+}
+
+function updateActiveSlideField(field, value) {
+    const slide = getActivePortfolioSlide();
+    if (!slide) return;
+    slide[field] = value;
+    hubState.portfolios.dirty = true;
+
+    const canvas = document.getElementById('portfolio-canvas');
+    if (canvas) {
+        canvas.style.background = slide.bgColor || '#0b110f';
+        canvas.innerHTML = renderSlideMarkup(slide, false);
+    }
+    const deck = getActivePortfolioDeck();
+    const revEl = document.getElementById('portfolio-deck-rev');
+    if (revEl && deck) revEl.textContent = 'Rev ' + (deck.revision || 1) + ' • Unsaved';
+
+    // Update active thumbnail & conditional inspector fields
+    document.getElementById('slide-body2-wrap')?.classList.toggle('hidden', slide.layout !== 'two-column');
+    document.getElementById('slide-image-wrap')?.classList.toggle('hidden', slide.layout !== 'image-right');
+    renderPortfolioFilmstrip();
+}
+
+function renderPortfolioFilmstrip() {
+    const strip = document.getElementById('portfolio-filmstrip');
+    const deck = getActivePortfolioDeck();
+    const countEl = document.getElementById('portfolio-slide-count');
+    if (countEl) countEl.textContent = String(deck ? deck.slides.length : 0);
+    if (!strip) return;
+    if (!deck || !deck.slides.length) {
+        strip.innerHTML = '<div class="glass-well p-3 text-center font-mono-tech text-[10px] text-emerald-300/60">No slides</div>';
+        return;
+    }
+    strip.innerHTML = deck.slides.map((s, idx) => {
+        const active = idx === hubState.portfolios.activeSlideIdx;
+        const ring = active ? 'border-emerald-400 ring-1 ring-emerald-400/60' : 'border-white/15 hover:border-emerald-400/40';
+        return '<button type="button" onclick="selectPortfolioSlide(' + idx + ')" class="flex-shrink-0 w-28 lg:w-full text-left group">' +
+            '<div class="aspect-video w-full rounded-md overflow-hidden border ' + ring + ' p-1.5 relative" style="background:' + escapeHtml(s.bgColor || '#0b110f') + ';">' +
+                '<span class="absolute top-0.5 left-1 font-mono-tech text-[8px] opacity-60" style="color:' + (isLightHex(s.bgColor) ? '#0b110f' : '#fff') + ';">' + (idx + 1) + '</span>' +
+                renderSlideMarkup(s, true) +
+            '</div>' +
+        '</button>';
+    }).join('');
+}
+
+function renderPortfolioStudio() {
+    const select = document.getElementById('portfolio-deck-select');
+    const decks = hubState.portfolios.decks || [];
+    if (select) {
+        select.innerHTML = decks.length
+            ? decks.map((d) => '<option value="' + Number(d.id) + '"' + (Number(d.id) === Number(hubState.portfolios.activeDeckId) ? ' selected' : '') + '>' + escapeHtml(d.title) + ' (' + (d.slides?.length || 0) + ')</option>').join('')
+            : '<option value="">No decks yet</option>';
+    }
+
+    const deck = getActivePortfolioDeck();
+    const slide = getActivePortfolioSlide();
+    const titleInput = document.getElementById('portfolio-deck-title');
+    const revEl = document.getElementById('portfolio-deck-rev');
+    if (titleInput) titleInput.value = deck ? deck.title : '';
+    if (revEl) revEl.textContent = deck ? ('Rev ' + (deck.revision || 1) + (hubState.portfolios.dirty ? ' • Unsaved' : ' • Saved')) : '';
+
+    renderPortfolioFilmstrip();
+
+    const canvas = document.getElementById('portfolio-canvas');
+    if (canvas) {
+        if (slide) {
+            canvas.style.background = slide.bgColor || '#0b110f';
+            canvas.innerHTML = renderSlideMarkup(slide, false);
+        } else {
+            canvas.style.background = '#0b110f';
+            canvas.innerHTML = '<div class="text-center font-mono-tech text-xs text-emerald-300/70">Click <strong>+ New Deck</strong> to start your engineering portfolio slideshow.</div>';
+        }
+    }
+
+    document.getElementById('slide-layout-select').value = slide ? slide.layout : 'title-body';
+    document.getElementById('slide-accent-input').value = slide ? (slide.accentColor || '#34d399') : '#34d399';
+    document.getElementById('slide-title-input').value = slide ? (slide.title || '') : '';
+    document.getElementById('slide-subtitle-input').value = slide ? (slide.subtitle || '') : '';
+    document.getElementById('slide-body-input').value = slide ? (slide.body || '') : '';
+    document.getElementById('slide-body2-input').value = slide ? (slide.body2 || '') : '';
+    document.getElementById('slide-image-input').value = slide ? (slide.imageUrl || '') : '';
+    document.getElementById('portfolio-speaker-notes').value = slide ? (slide.speakerNotes || '') : '';
+
+    document.getElementById('slide-body2-wrap')?.classList.toggle('hidden', !slide || slide.layout !== 'two-column');
+    document.getElementById('slide-image-wrap')?.classList.toggle('hidden', !slide || slide.layout !== 'image-right');
+    const al = document.getElementById('slide-align-select'); if (al) al.value = slide ? (slide.align || (slide.layout === 'title' ? 'center' : 'left')) : 'left';
+    const sz = document.getElementById('slide-size-select'); if (sz) sz.value = slide ? (slide.fontSize || 'normal') : 'normal';
+    const tr = document.getElementById('slide-transition-select'); if (tr) tr.value = slide ? (slide.transition || 'fade') : 'fade';
+    const ft = document.getElementById('slide-footer-input'); if (ft) ft.value = slide ? (slide.footer || '') : '';
+}
+
+function pushPortfolioUndo() {
+    const deck = getActivePortfolioDeck();
+    if (!deck) return;
+    hubState.portfolios.undoStack.push(JSON.stringify(deck.slides));
+    if (hubState.portfolios.undoStack.length > 30) hubState.portfolios.undoStack.shift();
+    hubState.portfolios.redoStack = [];
+}
+
+function portfolioUndo() {
+    const deck = getActivePortfolioDeck();
+    if (!deck || !hubState.portfolios.undoStack.length) { showHubToast('Nothing to undo.', true); return; }
+    hubState.portfolios.redoStack.push(JSON.stringify(deck.slides));
+    deck.slides = JSON.parse(hubState.portfolios.undoStack.pop());
+    hubState.portfolios.activeSlideIdx = Math.min(hubState.portfolios.activeSlideIdx, deck.slides.length - 1);
+    hubState.portfolios.dirty = true;
+    renderPortfolioStudio();
+}
+
+function portfolioRedo() {
+    const deck = getActivePortfolioDeck();
+    if (!deck || !hubState.portfolios.redoStack.length) { showHubToast('Nothing to redo.', true); return; }
+    hubState.portfolios.undoStack.push(JSON.stringify(deck.slides));
+    deck.slides = JSON.parse(hubState.portfolios.redoStack.pop());
+    hubState.portfolios.activeSlideIdx = Math.min(hubState.portfolios.activeSlideIdx, deck.slides.length - 1);
+    hubState.portfolios.dirty = true;
+    renderPortfolioStudio();
+}
+
+function addPortfolioTemplateSlide(template) {
+    if (!template) return;
+    const deck = getActivePortfolioDeck();
+    if (!deck) { createNewPortfolioDeck(); return; }
+    if (deck.slides.length >= 50) { showHubToast('Maximum 50 slides per deck.', true); return; }
+    pushPortfolioUndo();
+    const map = {
+        cover: { ...defaultPortfolioSlide('title'), title: 'Team ' + (hubState.user?.group_id || '17034'), subtitle: 'FTC Engineering Portfolio · 2026–2027', bgColor: '#052e1c', align: 'center' },
+        'problem-solution': { ...defaultPortfolioSlide('two-column'), title: 'Problem → Solution', subtitle: 'Engineering Iteration', body: 'Problem: Cycle time averaged 8.2s\nJamming occurred on angled pickup\nHigh driver workload', body2: 'Solution: Dual compliant roller intake\nReduced cycle time to 3.4s\nAdded auto-centering guides' },
+        'design-matrix': { ...defaultPortfolioSlide('two-column'), title: 'Design Decision Matrix', subtitle: 'Trade-off Analysis', body: 'Option A: Claw (6/10)\nLight weight\nSlower alignment required', body2: 'Option B: Roller Intake (9/10)\nTouch-and-go pickup\nFaster cycle speed', bgColor: '#0f172a' },
+        metrics: { ...defaultPortfolioSlide('title-body'), title: 'Season Metrics & Testing', subtitle: 'Verified Performance', body: 'Autonomous Consistency: 92% (11/12 runs)\nAverage TeleOp Score: 96 pts\nFastest Pit Battery Swap: 18 sec', bgColor: '#18181b', fontSize: 'large' },
+        outreach: { ...defaultPortfolioSlide('image-right'), title: 'Community & Outreach', subtitle: 'Connect / Inspire Award', body: 'Hosted 3 STEM workshops (140+ students)\nPublished open-source scouting hub\nMentored 2 rookie FTC teams', bgColor: '#1e1b4b' },
+        blank: defaultPortfolioSlide('blank')
+    };
+    const next = map[template] || defaultPortfolioSlide('title-body');
+    deck.slides.splice(hubState.portfolios.activeSlideIdx + 1, 0, next);
+    hubState.portfolios.activeSlideIdx++;
+    hubState.portfolios.dirty = true;
+    renderPortfolioStudio();
+    showHubToast('Added template slide: ' + template);
+}
+
+function exportPortfolioJson() {
+    const deck = getActivePortfolioDeck();
+    if (!deck) { showHubToast('No active deck to export.', true); return; }
+    const blob = new Blob([JSON.stringify({ title: deck.title, slides: deck.slides }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = String(deck.title || 'portfolio').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) + '.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+}
+
+async function importPortfolioJson(file) {
+    if (!file || !hubState.user) return;
+    try {
+        const parsed = JSON.parse(await file.text());
+        if (!parsed || !Array.isArray(parsed.slides) || !parsed.slides.length) {
+            showHubToast('Invalid portfolio JSON file.', true);
+            return;
+        }
+        const res = await fetch('/api/portfolios', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({ title: String(parsed.title || file.name).slice(0, 120), slides: parsed.slides.slice(0, 50) })
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok || !data?.deck) { showHubToast(data?.error || 'Import failed.', true); return; }
+        hubState.portfolios.decks.unshift(data.deck);
+        hubState.portfolios.activeDeckId = data.deck.id;
+        hubState.portfolios.activeSlideIdx = 0;
+        renderPortfolioStudio();
+        showHubToast('Portfolio imported!');
+    } catch {
+        showHubToast('Could not parse portfolio JSON.', true);
+    }
+}
+
+async function saveCurrentPortfolioDeck() {
+    const deck = getActivePortfolioDeck();
+    if (!deck) return;
+    const btn = document.getElementById('btn-save-portfolio');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/portfolios', {
+            method: 'PUT',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                id: deck.id,
+                title: deck.title,
+                slides: deck.slides,
+                expected_revision: deck.revision
+            })
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok || !data?.deck) {
+            showHubToast(data?.error || `Save failed (HTTP ${res.status})`, true);
+            return;
+        }
+        const idx = hubState.portfolios.decks.findIndex((d) => Number(d.id) === Number(deck.id));
+        if (idx !== -1) hubState.portfolios.decks[idx] = data.deck;
+        hubState.portfolios.dirty = false;
+        renderPortfolioStudio();
+        showHubToast('Portfolio saved (Rev ' + data.deck.revision + ')');
+    } catch {
+        showHubToast('Network error saving portfolio.', true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function deleteCurrentPortfolioDeck() {
+    const deck = getActivePortfolioDeck();
+    if (!deck || !confirm('Delete portfolio deck "' + deck.title + '" permanently?')) return;
+    try {
+        const res = await fetch('/api/portfolios?id=' + encodeURIComponent(deck.id), {
+            method: 'DELETE',
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok) {
+            showHubToast(data?.error || 'Could not delete deck.', true);
+            return;
+        }
+        showHubToast('Portfolio deck deleted');
+        await loadPortfolioDecks(false);
+    } catch {
+        showHubToast('Network error deleting deck.', true);
+    }
+}
+
+function openPortfolioPresenter() {
+    const deck = getActivePortfolioDeck();
+    if (!deck || !deck.slides.length) return;
+    hubState.portfolios.presenterOpen = true;
+    hubState.portfolios.presenterStartedAt = Date.now();
+    if (hubState.portfolios.presenterTimer) clearInterval(hubState.portfolios.presenterTimer);
+    hubState.portfolios.presenterTimer = setInterval(() => {
+        const el = document.getElementById('portfolio-presenter-timer');
+        if (!el) return;
+        const sec = Math.floor((Date.now() - hubState.portfolios.presenterStartedAt) / 1000);
+        el.textContent = String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+    }, 1000);
+    document.getElementById('portfolio-presenter-modal')?.classList.remove('hidden');
+    renderPresenterSlide();
+}
+
+function closePortfolioPresenter() {
+    hubState.portfolios.presenterOpen = false;
+    if (hubState.portfolios.presenterTimer) clearInterval(hubState.portfolios.presenterTimer);
+    hubState.portfolios.presenterTimer = null;
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    document.getElementById('portfolio-presenter-modal')?.classList.add('hidden');
+}
+
+function togglePresenterFullscreen() {
+    const el = document.getElementById('portfolio-presenter-modal');
+    if (!el) return;
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    else el.requestFullscreen?.().catch(() => {});
+}
+
+function stepPresenterSlide(delta) {
+    const deck = getActivePortfolioDeck();
+    if (!deck) return;
+    const next = hubState.portfolios.activeSlideIdx + delta;
+    if (next >= 0 && next < deck.slides.length) {
+        hubState.portfolios.activeSlideIdx = next;
+        renderPresenterSlide();
+    }
+}
+
+function renderPresenterSlide() {
+    const deck = getActivePortfolioDeck();
+    const slide = getActivePortfolioSlide();
+    if (!deck || !slide) return;
+    const stage = document.getElementById('portfolio-presenter-stage');
+    if (stage) {
+        stage.style.background = slide.bgColor || '#0b110f';
+        stage.classList.remove('slide-transition-fade', 'slide-transition-slide');
+        void stage.offsetWidth;
+        if (slide.transition === 'fade') stage.classList.add('slide-transition-fade');
+        else if (slide.transition === 'slide') stage.classList.add('slide-transition-slide');
+        stage.innerHTML = renderSlideMarkup(slide, false);
+    }
+    const counter = document.getElementById('portfolio-presenter-counter');
+    if (counter) counter.textContent = (hubState.portfolios.activeSlideIdx + 1) + ' / ' + deck.slides.length;
+    const notes = document.getElementById('portfolio-presenter-notes');
+    if (notes) notes.textContent = slide.speakerNotes || '';
+}
+
+document.addEventListener('keydown', (e) => {
+    const tag = (document.activeElement?.tagName || '').toLowerCase();
+    const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable;
+    if (hubState.portfolios.presenterOpen) {
+        if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); stepPresenterSlide(1); }
+        else if (e.key === 'ArrowLeft') { e.preventDefault(); stepPresenterSlide(-1); }
+        else if (e.key === 'Escape') closePortfolioPresenter();
+        return;
+    }
+    if (hubState.activeTab === 'portfolios' && (e.ctrlKey || e.metaKey)) {
+        if (e.key.toLowerCase() === 's') { e.preventDefault(); saveCurrentPortfolioDeck(); }
+        else if (!isTyping && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicatePortfolioSlide(); }
+        else if (!isTyping && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? portfolioRedo() : portfolioUndo(); }
+    }
+});
+
+function exportPortfolioPdf() {
+    const deck = getActivePortfolioDeck();
+    if (!deck || !Array.isArray(deck.slides) || !deck.slides.length) {
+        showHubToast('Create or select a portfolio deck first.', true);
+        return;
+    }
+
+    const slidesHtml = deck.slides.map((s, idx) => {
+        const bg = /^#[0-9a-f]{3,8}$/i.test(s.bgColor || '') ? s.bgColor : '#0b110f';
+        const light = isLightHex(bg);
+        const fg = light ? '#0b110f' : '#f4f7f6';
+        return '<section class="slide" style="background:' + bg + ';color:' + fg + ';">' +
+            '<div class="slide-inner">' + renderSlideMarkup(s, false) + '</div>' +
+            '<div class="slide-num">' + (idx + 1) + ' / ' + deck.slides.length + '</div>' +
+        '</section>';
+    }).join('');
+
+    const html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>' + escapeHtml(deck.title) + '</title>' +
+        '<style>' +
+        '@page { size: 13.333in 7.5in landscape; margin: 0; }' +
+        '* { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }' +
+        'html, body { margin: 0; padding: 0; background: #000; font-family: Inter, system-ui, -apple-system, sans-serif; }' +
+        '.slide { position: relative; width: 13.333in; height: 7.5in; padding: 0.75in 0.9in; display: flex; flex-direction: column; justify-content: center; page-break-after: always; break-after: page; overflow: hidden; }' +
+        '.slide:last-child { page-break-after: auto; break-after: auto; }' +
+        '.slide-inner { width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; }' +
+        '.slide-inner h3 { font-size: 2.3rem; font-weight: 800; margin: 0 0 0.5rem; }' +
+        '.slide-inner p { font-size: 1.15rem; margin: 0.25rem 0; }' +
+        '.slide-inner ul { font-size: 1.2rem; line-height: 1.65; margin: 0.5rem 0; padding-left: 1.5rem; }' +
+        '.slide-inner .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; }' +
+        '.slide-inner img { max-height: 4.5in; max-width: 100%; border-radius: 10px; object-fit: contain; }' +
+        '.slide-num { position: absolute; bottom: 0.3in; right: 0.5in; font-family: monospace; font-size: 0.85rem; opacity: 0.6; }' +
+        '.flex { display: flex; } .flex-col { flex-direction: column; } .items-center { align-items: center; } .justify-center { justify-content: center; } .text-center { text-align: center; } .gap-2 { gap: 0.5rem; } .gap-3 { gap: 0.75rem; } .gap-4 { gap: 1rem; } .flex-1 { flex: 1; } .w-full { width: 100%; } .h-full { height: 100%; } .border-l { border-left: 2px solid rgba(255,255,255,0.2); } .border-l-4 { border-left: 5px solid #34d399; } .pl-4 { padding-left: 1rem; } .pl-5 { padding-left: 1.25rem; } .uppercase { text-transform: uppercase; } .font-bold { font-weight: 700; } .font-extrabold { font-weight: 800; } .font-mono-tech { font-family: ui-monospace, Menlo, monospace; } .whitespace-pre-wrap { white-space: pre-wrap; }' +
+        '</style></head><body>' + slidesHtml +
+        '<script>window.addEventListener("load", function(){ setTimeout(function(){ window.print(); }, 250); });<\/script>' +
+        '</body></html>';
+
+    const win = window.open('', '_blank', 'width=1100,height=680');
+    if (!win) {
+        showHubToast('Allow pop-ups to export the portfolio PDF.', true);
+        return;
+    }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+}
+
+// ----------------------------------------------------------------------------
+// 11. REQUISITION SHEET & BUDGET LEDGER
+// ----------------------------------------------------------------------------
+function formatUsd(cents) {
+    const n = Number(cents || 0) / 100;
+    return '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function updateReqPreviewTotal() {
+    const qty = Math.max(1, parseInt(document.getElementById('req-qty')?.value || '1', 10) || 1);
+    const unit = Math.max(0, Number(document.getElementById('req-unit-price')?.value || 0) || 0);
+    const ship = Math.max(0, Number(document.getElementById('req-shipping')?.value || 0) || 0);
+    const el = document.getElementById('req-preview-total');
+    if (el) el.textContent = formatUsd(qty * Math.round(unit * 100) + Math.round(ship * 100));
+}
+
+async function loadRequisitions(showToast = false) {
+    if (!hubState.user) return;
+    const st = hubState.requisitions.statusFilter || 'ALL';
+    const qs = st !== 'ALL' ? '?status=' + encodeURIComponent(st) : '';
+    try {
+        const res = await fetch('/api/requisitions' + qs, {
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        if (res.status === 401) { logoutOperatorSession(); return; }
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok || !data) {
+            showHubToast(data?.error || `Unable to load requisitions (HTTP ${res.status})`, true);
+            return;
+        }
+        hubState.requisitions.items = Array.isArray(data.items) ? data.items : [];
+        hubState.requisitions.summary = data.summary || {};
+        renderRequisitionsUI();
+        if (showToast) showHubToast('Requisitions synced from D1');
+    } catch {
+        showHubToast('Offline: unable to reach /api/requisitions', true);
+    }
+}
+
+function filterRequisitions(status) {
+    hubState.requisitions.statusFilter = status || 'ALL';
+    document.querySelectorAll('#req-status-filters [data-req-st]').forEach((btn) => {
+        setButtonActiveNeon(btn, btn.getAttribute('data-req-st') === hubState.requisitions.statusFilter);
+    });
+    loadRequisitions(false);
+}
+
+function openNewRequisitionForm() {
+    if (!hubState.user) {
+        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        showHubToast('Please sign in first', true);
+        return;
+    }
+    hubState.requisitions.editingId = null;
+    document.getElementById('req-form-title').textContent = '// NEW PART REQUEST';
+    document.getElementById('req-form-error')?.classList.add('hidden');
+    document.getElementById('req-item-name').value = '';
+    document.getElementById('req-vendor').value = '';
+    document.getElementById('req-sku').value = '';
+    document.getElementById('req-vendor-url').value = '';
+    document.getElementById('req-subsystem').value = 'GENERAL';
+    document.getElementById('req-status-select').value = 'REQUESTED';
+    document.getElementById('req-qty').value = '1';
+    document.getElementById('req-unit-price').value = '0.00';
+    document.getElementById('req-shipping').value = '0.00';
+    document.getElementById('req-receipt').value = '';
+    document.getElementById('req-notes').value = '';
+    updateReqPreviewTotal();
+    document.getElementById('requisition-form')?.classList.remove('hidden');
+    document.getElementById('req-item-name')?.focus();
+}
+
+function editRequisitionItem(id) {
+    const it = (hubState.requisitions.items || []).find((x) => Number(x.id) === Number(id));
+    if (!it) return;
+    hubState.requisitions.editingId = it.id;
+    document.getElementById('req-form-title').textContent = '// EDIT REQUEST #' + it.id;
+    document.getElementById('req-form-error')?.classList.add('hidden');
+    document.getElementById('req-item-name').value = it.item_name || '';
+    document.getElementById('req-vendor').value = it.vendor || '';
+    document.getElementById('req-sku').value = it.sku || '';
+    document.getElementById('req-vendor-url').value = it.vendor_url || '';
+    document.getElementById('req-subsystem').value = it.subsystem || 'GENERAL';
+    document.getElementById('req-status-select').value = (it.status === 'DRAFT' || it.status === 'REQUESTED') ? it.status : 'REQUESTED';
+    document.getElementById('req-qty').value = String(it.quantity || 1);
+    document.getElementById('req-unit-price').value = (Number(it.unit_price_cents || 0) / 100).toFixed(2);
+    document.getElementById('req-shipping').value = (Number(it.shipping_tax_cents || 0) / 100).toFixed(2);
+    document.getElementById('req-receipt').value = it.receipt_ref || '';
+    document.getElementById('req-notes').value = it.notes || '';
+    updateReqPreviewTotal();
+    document.getElementById('requisition-form')?.classList.remove('hidden');
+    document.getElementById('req-item-name')?.focus();
+}
+
+function closeRequisitionForm() {
+    hubState.requisitions.editingId = null;
+    document.getElementById('requisition-form')?.classList.add('hidden');
+}
+
+async function saveRequisitionItem(event) {
+    event.preventDefault();
+    const errBox = document.getElementById('req-form-error');
+    const btn = document.getElementById('btn-save-req');
+    if (errBox) errBox.classList.add('hidden');
+
+    const isEdit = hubState.requisitions.editingId !== null;
+    const payload = {
+        item_name: String(document.getElementById('req-item-name')?.value || '').trim(),
+        vendor: String(document.getElementById('req-vendor')?.value || '').trim(),
+        sku: String(document.getElementById('req-sku')?.value || '').trim(),
+        vendor_url: String(document.getElementById('req-vendor-url')?.value || '').trim(),
+        subsystem: document.getElementById('req-subsystem')?.value || 'GENERAL',
+        status: document.getElementById('req-status-select')?.value || 'REQUESTED',
+        quantity: parseInt(document.getElementById('req-qty')?.value || '1', 10),
+        unit_price: document.getElementById('req-unit-price')?.value || '0',
+        shipping_tax: document.getElementById('req-shipping')?.value || '0',
+        receipt_ref: String(document.getElementById('req-receipt')?.value || '').trim(),
+        notes: String(document.getElementById('req-notes')?.value || '').trim()
+    };
+    if (isEdit) payload.id = hubState.requisitions.editingId;
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/requisitions', {
+            method: isEdit ? 'PUT' : 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok) {
+            if (errBox) {
+                errBox.textContent = data?.error || `Failed to save request (HTTP ${res.status}).`;
+                errBox.classList.remove('hidden');
+            }
+            return;
+        }
+        closeRequisitionForm();
+        showHubToast(isEdit ? 'Requisition updated!' : 'Part request added!');
+        await loadRequisitions(false);
+    } catch {
+        if (errBox) { errBox.textContent = 'Network error saving request.'; errBox.classList.remove('hidden'); }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function setRequisitionStatus(id, status) {
+    try {
+        const res = await fetch('/api/requisitions', {
+            method: 'PATCH',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({ id, status })
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok) {
+            showHubToast(data?.error || 'Could not update status.', true);
+            return;
+        }
+        showHubToast('Status updated to ' + status);
+        await loadRequisitions(false);
+    } catch {
+        showHubToast('Network error updating status.', true);
+    }
+}
+
+async function deleteRequisitionItem(id) {
+    if (!confirm('Delete this requisition item permanently?')) return;
+    try {
+        const res = await fetch('/api/requisitions?id=' + encodeURIComponent(id), {
+            method: 'DELETE',
+            headers: getAuthHeaders(false),
+            credentials: 'same-origin'
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok) {
+            showHubToast(data?.error || 'Could not delete item.', true);
+            return;
+        }
+        showHubToast('Requisition deleted');
+        await loadRequisitions(false);
+    } catch {
+        showHubToast('Network error deleting item.', true);
+    }
+}
+
+function exportRequisitionsCsv() {
+    const items = hubState.requisitions.items || [];
+    if (!items.length) { showHubToast('No requisitions to export.', true); return; }
+    const esc = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const rows = [
+        ['ID', 'Item', 'Vendor', 'SKU', 'Subsystem', 'Qty', 'Unit Price', 'Shipping/Tax', 'Total', 'Status', 'Requester', 'Approved By', 'Receipt', 'Notes'].map(esc).join(',')
+    ];
+    for (const it of items) {
+        rows.push([
+            it.id, it.item_name, it.vendor, it.sku, it.subsystem, it.quantity,
+            (it.unit_price_cents / 100).toFixed(2), (it.shipping_tax_cents / 100).toFixed(2),
+            (it.total_cents / 100).toFixed(2), it.status, it.requester_username,
+            it.approved_by_username, it.receipt_ref, it.notes
+        ].map(esc).join(','));
+    }
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'requisitions-' + (hubState.user?.group_id || 'team') + '.csv';
+    a.click();
+    URL.revokeObjectURL(a.href);
+}
+
+function renderRequisitionsUI() {
+    const s = hubState.requisitions.summary || {};
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = formatUsd(v); };
+    set('req-sum-committed', s.committed_cents);
+    set('req-sum-requested', s.requested_cents);
+    set('req-sum-approved', s.approved_cents);
+    set('req-sum-received', s.received_cents);
+
+    const tbody = document.getElementById('req-table-body');
+    if (!tbody) return;
+    const items = hubState.requisitions.items || [];
+    if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="py-6 text-center font-mono-tech text-xs text-emerald-300/60">No requisition items yet. Click + New Request to add one.</td></tr>';
+        return;
+    }
+
+    const isLeader = hubState.user && ['CAPTAIN', 'ADMIN'].includes(hubState.user.role);
+    const badgeCls = {
+        DRAFT: 'bg-white/10 text-emerald-100/80 border-white/15',
+        REQUESTED: 'bg-amber-500/20 text-amber-300 border-amber-400/40',
+        APPROVED: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50',
+        RECEIVED: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40',
+        REJECTED: 'bg-rose-500/20 text-rose-300 border-rose-400/40'
+    };
+
+    tbody.innerHTML = items.map((it) => {
+        const canDelete = hubState.user && (hubState.user.role === 'ADMIN' ||
+            String(it.requester_username || '').toLowerCase() === String(hubState.user.username || '').toLowerCase());
+        const nameHtml = it.vendor_url && /^https?:\/\//i.test(it.vendor_url)
+            ? '<a href="' + escapeHtml(it.vendor_url) + '" target="_blank" rel="noopener noreferrer" class="font-bold text-white hover:text-emerald-300 underline">' + escapeHtml(it.item_name) + '</a>'
+            : '<span class="font-bold text-white">' + escapeHtml(it.item_name) + '</span>';
+
+        const actions = [];
+        if (it.status === 'DRAFT') actions.push('<button type="button" onclick="setRequisitionStatus(' + it.id + ',\'REQUESTED\')" class="btn-glass px-2 py-1 text-[10px]">Submit</button>');
+        if (isLeader && it.status === 'REQUESTED') {
+            actions.push('<button type="button" onclick="setRequisitionStatus(' + it.id + ',\'APPROVED\')" class="btn-neon px-2 py-1 text-[10px]">Approve</button>');
+            actions.push('<button type="button" onclick="setRequisitionStatus(' + it.id + ',\'REJECTED\')" class="btn-glass px-2 py-1 text-[10px] text-rose-300">Reject</button>');
+        }
+        if (isLeader && it.status === 'APPROVED') actions.push('<button type="button" onclick="setRequisitionStatus(' + it.id + ',\'RECEIVED\')" class="btn-glass px-2 py-1 text-[10px] text-cyan-300">Received</button>');
+        if (isLeader || canDelete) actions.push('<button type="button" onclick="editRequisitionItem(' + it.id + ')" class="btn-glass px-2 py-1 text-[10px]">Edit</button>');
+        if (canDelete) actions.push('<button type="button" onclick="deleteRequisitionItem(' + it.id + ')" class="btn-glass px-2 py-1 text-[10px] text-rose-300">&times;</button>');
+
+        return '<tr class="hover:bg-white/5">' +
+            '<td class="py-2.5 pr-3">' + nameHtml +
+                '<div class="font-mono-tech text-[10px] text-emerald-300/60">' + escapeHtml([it.vendor, it.sku].filter(Boolean).join(' · ') || '—') + '</div>' +
+                (it.receipt_ref ? '<div class="font-mono-tech text-[10px] text-cyan-300/75">PO/Receipt: ' + escapeHtml(it.receipt_ref) + '</div>' : '') +
+            '</td>' +
+            '<td class="py-2.5 px-2 font-mono-tech text-[10px] text-emerald-200">' + escapeHtml(it.subsystem) + '</td>' +
+            '<td class="py-2.5 px-2 font-mono-tech">' + Number(it.quantity) + '</td>' +
+            '<td class="py-2.5 px-2 font-mono-tech font-bold text-white">' + formatUsd(it.total_cents) + '</td>' +
+            '<td class="py-2.5 px-2"><span class="px-1.5 py-0.5 rounded border font-mono-tech text-[10px] ' + (badgeCls[it.status] || '') + '">' + escapeHtml(it.status) + '</span></td>' +
+            '<td class="py-2.5 px-2 font-mono-tech text-[10px] text-emerald-200/80">@' + escapeHtml(it.requester_username) +
+                (it.approved_by_username ? '<div class="text-emerald-300/60">by @' + escapeHtml(it.approved_by_username) + '</div>' : '') +
+            '</td>' +
+            '<td class="py-2.5 pl-2 text-right whitespace-nowrap"><div class="inline-flex gap-1">' + actions.join('') + '</div></td>' +
+        '</tr>';
+    }).join('');
+}
+
+// ----------------------------------------------------------------------------
+// 12. GROQ AGENTIC ASSISTANT (GROUNDWORK)
+// ----------------------------------------------------------------------------
+async function loadAgentStatus(showToast = false) {
+    if (!hubState.user) return;
+    const badge = document.getElementById('agent-status-badge');
+    try {
+        const res = await fetch('/api/agent', { headers: getAuthHeaders(false), credentials: 'same-origin' });
+        if (res.status === 401) { logoutOperatorSession(); return; }
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok || !data) {
+            if (badge) badge.textContent = 'Unavailable';
+            showHubToast(data?.error || `Agent status error (HTTP ${res.status})`, true);
+            return;
+        }
+        hubState.agent.configured = Boolean(data.configured);
+        hubState.agent.model = data.model || 'openai/gpt-oss-120b';
+        hubState.agent.tasks = Array.isArray(data.tasks) ? data.tasks : [];
+
+        if (badge) {
+            badge.textContent = data.configured ? ('Groq Ready · ' + hubState.agent.model) : 'Setup Required (add GROQ_API_KEY)';
+            badge.className = 'px-2 py-0.5 rounded-full border font-mono-tech text-[10px] ' +
+                (data.configured
+                    ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                    : 'border-amber-400/40 bg-amber-500/15 text-amber-300');
+        }
+        renderAgentTasks();
+        if (showToast) showHubToast(data.configured ? 'Groq agent ready' : 'Add GROQ_API_KEY secret to activate');
+    } catch {
+        if (badge) badge.textContent = 'Offline';
+    }
+}
+
+async function runAgentTask(event) {
+    event.preventDefault();
+    const errBox = document.getElementById('agent-form-error');
+    const btn = document.getElementById('btn-run-agent');
+    if (errBox) errBox.classList.add('hidden');
+    const payload = {
+        task_type: document.getElementById('agent-task-type')?.value || 'custom',
+        model: document.getElementById('agent-model-select')?.value || 'openai/gpt-oss-120b',
+        prompt: String(document.getElementById('agent-prompt-input')?.value || '').trim()
+    };
+    if (!payload.prompt) return;
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/agent', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok) {
+            if (errBox) {
+                errBox.textContent = data?.error || `Agent request failed (HTTP ${res.status}).`;
+                errBox.classList.remove('hidden');
+            }
+            return;
+        }
+        document.getElementById('agent-prompt-input').value = '';
+        showHubToast('Agent task completed!');
+        await loadAgentStatus(false);
+    } catch {
+        if (errBox) { errBox.textContent = 'Network error running agent task.'; errBox.classList.remove('hidden'); }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function renderAgentTasks() {
+    const list = document.getElementById('agent-tasks-list');
+    if (!list) return;
+    const tasks = hubState.agent.tasks || [];
+    if (!tasks.length) {
+        list.innerHTML = '<div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">No agent tasks logged yet.</div>';
+        return;
+    }
+    list.innerHTML = tasks.map((t) => {
+        const stCls = t.status === 'COMPLETED' ? 'text-emerald-300' : t.status === 'FAILED' ? 'text-rose-300' : 'text-amber-300';
+        return '<div class="glass-well p-3 space-y-1.5">' +
+            '<div class="flex flex-wrap items-center justify-between gap-2 font-mono-tech text-[10px]">' +
+                '<span class="neon-text font-bold">' + escapeHtml(t.task_type) + ' · ' + escapeHtml(t.model) + '</span>' +
+                '<span class="' + stCls + '">' + escapeHtml(t.status) + (t.total_tokens ? ' · ' + t.total_tokens + ' tok' : '') + '</span>' +
+            '</div>' +
+            '<div class="text-[11px] text-emerald-100/70 truncate">Prompt: ' + escapeHtml(t.prompt) + '</div>' +
+            (t.result ? '<div class="p-2 rounded bg-black/40 border border-white/10 text-xs text-emerald-50/90 whitespace-pre-wrap font-mono-tech">' + escapeHtml(t.result) + '</div>' : '') +
+        '</div>';
+    }).join('');
+}
+
+// ----------------------------------------------------------------------------
+// 13. INFINITY NET — CUSTOMIZATION, DASHBOARD, DISCORD HELPERS, TEAMCODE,
+//     SANDBOXED HTML WIDGETS & ADMIN SETTINGS (GROQ KEY, EXPORT, DELETE)
+// ----------------------------------------------------------------------------
+const UI_PREFS_KEY = 'infinitynet_ui_prefs_v1';
+const WIDGETS_STORE_PREFIX = 'infinitynet_widgets_v1_';
+
+const teamCodeState = {
+    files: [],
+    activeFile: null,
+    versions: [],
+    collaborators: [],
+    conflict: null
+};
+
+function readUiPrefs() {
+    try {
+        return JSON.parse(localStorage.getItem(UI_PREFS_KEY) || '{}') || {};
+    } catch {
+        return {};
+    }
+}
+
+function writeUiPrefs(next) {
+    try { localStorage.setItem(UI_PREFS_KEY, JSON.stringify(next)); } catch {}
+}
+
+function applySavedUiPrefs() {
+    const prefs = readUiPrefs();
+    const root = document.documentElement;
+    const accent = prefs.accent || 'emerald';
+    const density = prefs.density || 'comfortable';
+    const surface = prefs.surface || 'glass';
+    const fontScale = prefs.fontScale || 'md';
+    const radius = prefs.radius || 'rounded';
+    const glow = prefs.glow || 'on';
+
+    if (accent === 'emerald') root.removeAttribute('data-accent');
+    else root.setAttribute('data-accent', accent);
+    if (density === 'compact') root.setAttribute('data-density', 'compact');
+    else root.removeAttribute('data-density');
+    if (surface === 'glass') root.removeAttribute('data-surface');
+    else root.setAttribute('data-surface', surface);
+    if (fontScale === 'md') root.removeAttribute('data-font-scale');
+    else root.setAttribute('data-font-scale', fontScale);
+    if (radius === 'rounded') root.removeAttribute('data-radius');
+    else root.setAttribute('data-radius', radius);
+    if (glow === 'on') root.removeAttribute('data-glow');
+    else root.setAttribute('data-glow', 'off');
+
+    const tagEl = document.getElementById('dash-tagline');
+    const tagInput = document.getElementById('settings-tagline-input');
+    if (prefs.tagline) {
+        if (tagEl) tagEl.textContent = prefs.tagline;
+        if (tagInput) tagInput.value = prefs.tagline;
+    } else if (tagEl) {
+        tagEl.textContent = 'Your Team management tool — where should we build today?';
+    }
+}
+
+function setUiPref(key, value) {
+    const prefs = readUiPrefs();
+    prefs[key] = value;
+    writeUiPrefs(prefs);
+    applySavedUiPrefs();
+    showHubToast(`Updated ${key} to ${value}`);
+}
+
+function resetUiPrefs() {
+    try { localStorage.removeItem(UI_PREFS_KEY); } catch {}
+    applySavedUiPrefs();
+    showHubToast('Theme reset to defaults');
+}
+
+function setUiAccent(accent) {
+    setUiPref('accent', accent);
+}
+
+function setUiDensity(density) {
+    setUiPref('density', density);
+}
+
+function saveCustomTagline() {
+    const input = document.getElementById('settings-tagline-input');
+    const val = (input?.value || '').trim().slice(0, 100);
+    const prefs = readUiPrefs();
+    if (val) prefs.tagline = val;
+    else delete prefs.tagline;
+    writeUiPrefs(prefs);
+    const tagEl = document.getElementById('dash-tagline');
+    if (tagEl) tagEl.textContent = val || 'Your Team management tool — where should we build today?';
+    showHubToast('Dashboard tagline updated');
+}
+
+// Gemini-style Dashboard helpers
+function renderDashboardHome() {
+    const greetEl = document.getElementById('dash-greeting-name');
+    const pillEl = document.getElementById('dash-team-pill');
+    if (greetEl) greetEl.textContent = hubState.user?.username || 'Operator';
+    if (pillEl) {
+        pillEl.textContent = hubState.user
+            ? `INFINITY NET // GROUP ${hubState.user.group_id} (${hubState.user.role})`
+            : 'INFINITY NET // TEAM WORKSPACE';
+    }
+}
+
+async function submitDashboardPrompt(e) {
+    e.preventDefault();
+    const input = document.getElementById('dash-agent-prompt');
+    const prompt = (input?.value || '').trim();
+    if (!prompt) return;
+    switchHubTab('agent');
+    const agentInput = document.getElementById('agent-prompt-input');
+    if (agentInput) agentInput.value = prompt;
+    if (input) input.value = '';
+    if (typeof runAgentTask === 'function') {
+        await runAgentTask();
+    }
+}
+
+// Discord-style chat helpers
+function avatarColorForUser(name) {
+    const palette = ['#34d399', '#22d3ee', '#a78bfa', '#fbbf24', '#fb7185', '#38bdf8', '#4ade80'];
+    let hash = 0;
+    const s = String(name || 'op');
+    for (let i = 0; i < s.length; i++) hash = ((hash << 5) - hash + s.charCodeAt(i)) | 0;
+    return palette[Math.abs(hash) % palette.length];
+}
+
+function renderChatMembersPanel() {
+    const el = document.getElementById('chat-members-list');
+    if (!el) return;
+    if (!hubState.roster.length) {
+        el.innerHTML = '<div class="text-[11px] text-slate-500 px-1">No members</div>';
+        return;
+    }
+    el.innerHTML = hubState.roster.map((m) => {
+        const bg = avatarColorForUser(m.username);
+        const initials = String(m.username || 'OP').slice(0, 2).toUpperCase();
+        const roleColor = m.role === 'ADMIN' ? 'text-amber-300' : m.role === 'CAPTAIN' ? 'text-emerald-300' : 'text-slate-300';
+        return `<div class="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-white/5">
+            <span class="discord-avatar" style="background:${bg};width:26px;height:26px;font-size:0.6rem">${escapeHtml(initials)}</span>
+            <div class="min-w-0">
+                <div class="text-[11px] font-bold truncate ${roleColor}">${escapeHtml(m.username)}</div>
+                <div class="text-[9px] font-mono-tech text-slate-500">${escapeHtml(m.role)}</div>
+            </div>
+        </div>`;
+    }).join('');
+}
+
+function toggleChatMembersPanel() {
+    const panel = document.getElementById('chat-members-panel');
+    if (!panel) return;
+    panel.classList.toggle('lg:flex');
+    panel.classList.toggle('hidden');
+}
+
+function appendChatEmoji(emoji) {
+    const input = document.getElementById('chat-message-input');
+    if (!input) return;
+    input.value = `${input.value}${emoji}`;
+    input.focus();
+}
+
+function insertAtGroq() {
+    const input = document.getElementById('chat-message-input');
+    if (!input) return;
+    if (!/^@groq\b/i.test(input.value)) {
+        input.value = `@groq ${input.value}`.trimStart();
+    }
+    input.focus();
+}
+
+// ----------------------------------------------------------------------------
+// TEAMCODE (Encrypted Collaborative Code + Version History + Presence)
+// ----------------------------------------------------------------------------
+async function loadTeamCodeFiles(showToast = false) {
+    try {
+        const res = await fetch('/api/teamcode', { headers: getAuthHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load TeamCode');
+        teamCodeState.files = data.files || [];
+        renderTeamCodeFileList();
+        if (showToast) showHubToast('TeamCode synced');
+        if (teamCodeState.activeFile) {
+            const stillExists = teamCodeState.files.find(f => f.id === teamCodeState.activeFile.id);
+            if (!stillExists) {
+                teamCodeState.activeFile = null;
+                teamCodeState.versions = [];
+                renderTeamCodeVersions();
+            }
+        }
+    } catch (err) {
+        showHubToast(err.message || 'TeamCode unavailable', true);
+    }
+}
+
+function renderTeamCodeFileList() {
+    const list = document.getElementById('teamcode-files-list');
+    const count = document.getElementById('teamcode-file-count');
+    if (count) count.textContent = `${teamCodeState.files.length} file${teamCodeState.files.length === 1 ? '' : 's'}`;
+    if (!list) return;
+    if (!teamCodeState.files.length) {
+        list.innerHTML = '<div class="glass-well p-3 text-center text-xs text-slate-400">No code files yet. Click + New File or Upload File.</div>';
+        return;
+    }
+    list.innerHTML = teamCodeState.files.map((f) => {
+        const active = teamCodeState.activeFile && teamCodeState.activeFile.id === f.id;
+        return `<button type="button" onclick="openTeamCodeFile(${f.id})" class="w-full text-left px-3 py-2 rounded-lg border transition ${active ? 'border-emerald-400/60 bg-emerald-500/15' : 'border-white/10 bg-black/25 hover:border-emerald-400/35'}">
+            <div class="flex items-center justify-between gap-2">
+                <span class="font-mono-tech text-xs font-bold text-white truncate">${escapeHtml(f.filename)}</span>
+                <span class="font-mono-tech text-[10px] text-emerald-300">v${f.revision}</span>
+            </div>
+            <div class="flex items-center justify-between text-[10px] text-slate-400 mt-0.5 font-mono-tech">
+                <span>${escapeHtml(f.language.toUpperCase())}</span>
+                <span>${f.active_editors > 0 ? `<span class="text-emerald-300">${f.active_editors} online</span>` : `@${escapeHtml(f.last_edited_by_username || 'op')}`}</span>
+            </div>
+        </button>`;
+    }).join('');
+}
+
+async function openTeamCodeFile(fileId) {
+    try {
+        const res = await fetch(`/api/teamcode?id=${encodeURIComponent(fileId)}`, { headers: getAuthHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to open file');
+        teamCodeState.activeFile = data.file;
+        teamCodeState.versions = data.versions || [];
+        teamCodeState.collaborators = data.collaborators || [];
+        teamCodeState.conflict = null;
+
+        document.getElementById('teamcode-active-filename').textContent = data.file.filename;
+        document.getElementById('teamcode-active-meta').textContent = `v${data.file.revision} · last saved by @${data.file.last_edited_by_username} · AES-256-GCM`;
+        document.getElementById('teamcode-language-select').value = data.file.language || 'java';
+        document.getElementById('teamcode-editor').value = data.file.content || '';
+        document.getElementById('teamcode-conflict-banner').classList.add('hidden');
+        renderTeamCodeFileList();
+        renderTeamCodeVersions();
+        renderTeamCodeCollaborators();
+        sendTeamCodeHeartbeat();
+    } catch (err) {
+        showHubToast(err.message || 'Could not open file', true);
+    }
+}
+
+async function openNewTeamCodePrompt() {
+    const filename = prompt('Enter new code filename (e.g. TeleOpDrive.java or auto.py):');
+    if (!filename || !filename.trim()) return;
+    try {
+        const starter = `// ${filename.trim()} — Infinity Net TeamCode\n`;
+        const res = await fetch('/api/teamcode', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({ filename: filename.trim(), content: starter, commit_note: 'Created file' })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Create failed');
+        await loadTeamCodeFiles(false);
+        await openTeamCodeFile(data.id);
+        showHubToast(`Created ${data.filename}`);
+    } catch (err) {
+        showHubToast(err.message || 'Failed to create file', true);
+    }
+}
+
+async function uploadTeamCodeFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+        const content = await file.text();
+        const res = await fetch('/api/teamcode', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({ filename: file.name, content, commit_note: `Uploaded ${file.name}` })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Upload failed');
+        await loadTeamCodeFiles(false);
+        await openTeamCodeFile(data.id);
+        showHubToast(`Encrypted & uploaded ${file.name}`);
+    } catch (err) {
+        showHubToast(err.message || 'Upload failed', true);
+    }
+}
+
+async function saveActiveTeamCode(force = false) {
+    if (!teamCodeState.activeFile) {
+        showHubToast('Select or create a file first', true);
+        return;
+    }
+    const content = document.getElementById('teamcode-editor').value;
+    const language = document.getElementById('teamcode-language-select').value;
+    const noteEl = document.getElementById('teamcode-commit-note');
+    const commitNote = (noteEl?.value || '').trim() || 'Collaborative edit';
+
+    try {
+        const res = await fetch('/api/teamcode', {
+            method: 'PUT',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({
+                id: teamCodeState.activeFile.id,
+                content,
+                language,
+                expected_revision: teamCodeState.activeFile.revision,
+                commit_note: commitNote,
+                force
+            })
+        });
+        const data = await res.json();
+        if (res.status === 409 && data.conflict) {
+            teamCodeState.conflict = data;
+            document.getElementById('teamcode-conflict-msg').textContent = data.error;
+            document.getElementById('teamcode-conflict-banner').classList.remove('hidden');
+            showHubToast('Edit conflict detected — choose how to resolve', true);
+            return;
+        }
+        if (!res.ok) throw new Error(data.error || 'Save failed');
+        if (noteEl) noteEl.value = '';
+        document.getElementById('teamcode-conflict-banner').classList.add('hidden');
+        teamCodeState.conflict = null;
+        await openTeamCodeFile(teamCodeState.activeFile.id);
+        await loadTeamCodeFiles(false);
+        showHubToast(`Saved encrypted revision v${data.revision}`);
+    } catch (err) {
+        showHubToast(err.message || 'Save failed', true);
+    }
+}
+
+async function resolveTeamCodeConflict(mode) {
+    if (mode === 'reload' && teamCodeState.activeFile) {
+        await openTeamCodeFile(teamCodeState.activeFile.id);
+        showHubToast('Loaded latest teammate revision');
+    } else if (mode === 'overwrite') {
+        await saveActiveTeamCode(true);
+    }
+}
+
+function renderTeamCodeVersions() {
+    const list = document.getElementById('teamcode-versions-list');
+    const count = document.getElementById('teamcode-version-count');
+    if (count) count.textContent = String(teamCodeState.versions.length);
+    if (!list) return;
+    if (!teamCodeState.versions.length) {
+        list.innerHTML = '<div class="text-xs text-slate-400">No versions yet.</div>';
+        return;
+    }
+    list.innerHTML = teamCodeState.versions.map((v) => {
+        const current = teamCodeState.activeFile && v.revision === teamCodeState.activeFile.revision;
+        return `<div class="glass-well p-2.5 space-y-1.5 border ${current ? 'border-emerald-400/50' : 'border-white/10'}">
+            <div class="flex items-center justify-between font-mono-tech text-[11px]">
+                <span class="font-bold ${current ? 'text-emerald-300' : 'text-white'}">v${v.revision}${current ? ' (latest)' : ''}</span>
+                <span class="text-slate-400">@${escapeHtml(v.author_username)}</span>
+            </div>
+            <div class="text-[11px] text-slate-300 truncate">${escapeHtml(v.commit_note || 'Saved edit')}</div>
+            <div class="flex gap-1.5 pt-0.5">
+                <button type="button" onclick="previewTeamCodeVersion(${v.revision})" class="btn-glass px-2 py-0.5 text-[10px]">View</button>
+                ${current ? '' : `<button type="button" onclick="restoreTeamCodeVersion(${v.revision})" class="btn-neon px-2 py-0.5 text-[10px]">Restore</button>`}
+            </div>
+        </div>`;
+    }).join('');
+}
+
+async function previewTeamCodeVersion(rev) {
+    if (!teamCodeState.activeFile) return;
+    try {
+        const res = await fetch(`/api/teamcode?id=${teamCodeState.activeFile.id}&version=${rev}`, { headers: getAuthHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not load version');
+        document.getElementById('teamcode-editor').value = data.version.content || '';
+        showHubToast(`Previewing v${rev} (click Restore or Save New Version to keep)`);
+    } catch (err) {
+        showHubToast(err.message || 'Preview failed', true);
+    }
+}
+
+async function restoreTeamCodeVersion(rev) {
+    if (!teamCodeState.activeFile) return;
+    try {
+        const res = await fetch('/api/teamcode', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({ action: 'restore', file_id: teamCodeState.activeFile.id, version: rev })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Restore failed');
+        await openTeamCodeFile(teamCodeState.activeFile.id);
+        await loadTeamCodeFiles(false);
+        showHubToast(`Restored v${rev} as new revision v${data.revision}`);
+    } catch (err) {
+        showHubToast(err.message || 'Restore failed', true);
+    }
+}
+
+function downloadActiveTeamCode() {
+    if (!teamCodeState.activeFile) return;
+    const blob = new Blob([document.getElementById('teamcode-editor').value], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = teamCodeState.activeFile.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+}
+
+async function deleteActiveTeamCode() {
+    if (!teamCodeState.activeFile) return;
+    if (!confirm(`Delete ${teamCodeState.activeFile.filename} and all its versions?`)) return;
+    try {
+        const res = await fetch(`/api/teamcode?id=${teamCodeState.activeFile.id}`, {
+            method: 'DELETE',
+            headers: getAuthHeaders()
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Delete failed');
+        teamCodeState.activeFile = null;
+        teamCodeState.versions = [];
+        document.getElementById('teamcode-active-filename').textContent = 'Select or create a file';
+        document.getElementById('teamcode-editor').value = '';
+        await loadTeamCodeFiles(false);
+        renderTeamCodeVersions();
+        showHubToast('Code file deleted');
+    } catch (err) {
+        showHubToast(err.message || 'Delete failed', true);
+    }
+}
+
+function renderTeamCodeCollaborators() {
+    const el = document.getElementById('teamcode-collab-text');
+    if (!el) return;
+    if (!teamCodeState.activeFile) {
+        el.textContent = 'Open a file to start collaborating';
+        return;
+    }
+    const names = teamCodeState.collaborators.map(c => `@${c.username}`);
+    el.textContent = names.length
+        ? `Live now: ${names.join(', ')} · auto-checking revisions every 5s`
+        : 'You are editing solo · auto-checking revisions every 5s';
+}
+
+async function sendTeamCodeHeartbeat() {
+    if (!teamCodeState.activeFile || hubState.activeTab !== 'teamcode' || !hubState.user) return;
+    try {
+        const editor = document.getElementById('teamcode-editor');
+        const cursorLine = editor ? editor.value.slice(0, editor.selectionStart || 0).split('\n').length : 1;
+        const res = await fetch('/api/teamcode', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({ action: 'heartbeat', file_id: teamCodeState.activeFile.id, cursor_line: cursorLine })
+        });
+        const data = await res.json();
+        if (!res.ok) return;
+        teamCodeState.collaborators = data.collaborators || [];
+        renderTeamCodeCollaborators();
+        if (data.revision && data.revision > teamCodeState.activeFile.revision) {
+            document.getElementById('teamcode-conflict-msg').textContent = `A teammate just saved revision v${data.revision}. Load it to stay in sync.`;
+            document.getElementById('teamcode-conflict-banner').classList.remove('hidden');
+        }
+    } catch {
+        // Ignore transient heartbeat errors
+    }
+}
+
+// ----------------------------------------------------------------------------
+// HTML WIDGETS (localStorage-first + encrypted team share + sandboxed iframe)
+// ----------------------------------------------------------------------------
+function widgetsStorageKey() {
+    return `${WIDGETS_STORE_PREFIX}${hubState.user?.group_id || '17034'}`;
+}
+
+function readLocalWidgets() {
+    try {
+        const raw = JSON.parse(localStorage.getItem(widgetsStorageKey()) || '[]');
+        return Array.isArray(raw) ? raw : [];
+    } catch {
+        return [];
+    }
+}
+
+function writeLocalWidgets(list) {
+    try { localStorage.setItem(widgetsStorageKey(), JSON.stringify(list)); } catch {}
+}
+
+function toggleWidgetBuilder(show) {
+    const card = document.getElementById('widget-builder-card');
+    if (card) card.classList.toggle('hidden', !show);
+}
+
+function loadWidgetTemplate(kind) {
+    const titleEl = document.getElementById('widget-title-input');
+    const descEl = document.getElementById('widget-desc-input');
+    const catEl = document.getElementById('widget-category-input');
+    const htmlEl = document.getElementById('widget-html-input');
+    if (kind === 'timer') {
+        titleEl.value = 'FTC Match Timer';
+        descEl.value = 'Quick 2:30 match countdown timer';
+        catEl.value = 'TIMER';
+        htmlEl.value = `<!DOCTYPE html><html><body style="margin:0;padding:18px;background:#09110e;color:#e2f8f0;font-family:system-ui;text-align:center">
+<div id="t" style="font-size:48px;font-weight:800;letter-spacing:2px;margin:10px 0">02:30</div>
+<button onclick="start()" style="padding:8px 16px;border-radius:8px;border:0;background:#10b981;color:#04100b;font-weight:700;cursor:pointer">Start</button>
+<button onclick="reset()" style="padding:8px 16px;border-radius:8px;border:1px solid #334155;background:#111827;color:#fff;cursor:pointer;margin-left:6px">Reset</button>
+<script>let s=150,i=null;function draw(){document.getElementById('t').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}function start(){if(i)return;i=setInterval(()=>{if(s>0){s--;draw()}else{clearInterval(i);i=null}},1000)}function reset(){clearInterval(i);i=null;s=150;draw()}</script></body></html>`;
+    } else if (kind === 'counter') {
+        titleEl.value = 'Alliance Score Counter';
+        descEl.value = 'Live tap-to-score counter for practice';
+        catEl.value = 'SCORE';
+        htmlEl.value = `<!DOCTYPE html><html><body style="margin:0;padding:18px;background:#09110e;color:#e2f8f0;font-family:system-ui;text-align:center">
+<div id="n" style="font-size:52px;font-weight:800;margin:8px 0">0</div>
+<button onclick="add(2)" style="padding:10px 14px;border-radius:8px;border:0;background:#10b981;color:#04100b;font-weight:700">+2</button>
+<button onclick="add(5)" style="padding:10px 14px;border-radius:8px;border:0;background:#22d3ee;color:#04100b;font-weight:700;margin-left:6px">+5</button>
+<button onclick="add(20)" style="padding:10px 14px;border-radius:8px;border:0;background:#a78bfa;color:#04100b;font-weight:700;margin-left:6px">+20</button>
+<button onclick="n=0;draw()" style="padding:10px 14px;border-radius:8px;border:1px solid #334155;background:#111827;color:#fff;margin-left:6px">Reset</button>
+<script>let n=0;function draw(){document.getElementById('n').textContent=n}function add(x){n+=x;draw()}</script></body></html>`;
+    } else {
+        titleEl.value = 'Pre-Match Checklist';
+        descEl.value = 'Fast pit verification widget';
+        catEl.value = 'CHECKLIST';
+        htmlEl.value = `<!DOCTYPE html><html><body style="margin:0;padding:16px;background:#09110e;color:#e2f8f0;font-family:system-ui;font-size:14px">
+<div style="font-weight:800;margin-bottom:10px;color:#34d399">PRE-MATCH CHECK</div>
+<label style="display:block;margin:6px 0"><input type="checkbox"> Battery >= 13.0V & strapped</label>
+<label style="display:block;margin:6px 0"><input type="checkbox"> Auto OpMode selected</label>
+<label style="display:block;margin:6px 0"><input type="checkbox"> Alliance marker set</label>
+<label style="display:block;margin:6px 0"><input type="checkbox"> Bumpers & fasteners checked</label>
+</body></html>`;
+    }
+}
+
+async function saveHtmlWidget() {
+    const title = (document.getElementById('widget-title-input')?.value || '').trim();
+    const description = (document.getElementById('widget-desc-input')?.value || '').trim();
+    const category = document.getElementById('widget-category-input')?.value || 'CUSTOM';
+    const accent = document.getElementById('widget-accent-input')?.value || '#10b981';
+    const html = document.getElementById('widget-html-input')?.value || '';
+    const shareTeam = Boolean(document.getElementById('widget-share-team-toggle')?.checked);
+    if (!title || !html.trim()) {
+        showHubToast('Widget title and HTML code are required', true);
+        return;
+    }
+
+    const local = readLocalWidgets();
+    const entry = {
+        local_id: `w_${Date.now()}`,
+        remote_id: null,
+        title,
+        description,
+        category,
+        accent,
+        html,
+        author_username: hubState.user?.username || 'local',
+        updated_at: new Date().toISOString()
+    };
+
+    if (shareTeam && hubState.user) {
+        try {
+            const res = await fetch('/api/widgets', {
+                method: 'POST',
+                headers: getAuthHeaders(true),
+                body: JSON.stringify({ title, description, category, accent, html })
+            });
+            const data = await res.json();
+            if (res.ok && data.widget) {
+                entry.remote_id = data.widget.id;
+            }
+        } catch {
+            showHubToast('Saved locally (team sync unavailable)', true);
+        }
+    }
+
+    local.unshift(entry);
+    writeLocalWidgets(local);
+    renderWidgetsGrid();
+    toggleWidgetBuilder(false);
+    document.getElementById('widget-title-input').value = '';
+    document.getElementById('widget-desc-input').value = '';
+    document.getElementById('widget-html-input').value = '';
+    showHubToast(entry.remote_id ? 'Widget saved locally & shared with team' : 'Widget saved in local storage');
+}
+
+async function syncSharedTeamWidgets(showToast = false) {
+    try {
+        const res = await fetch('/api/widgets', { headers: getAuthHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Sync failed');
+        const local = readLocalWidgets();
+        const byRemote = new Set(local.filter(w => w.remote_id).map(w => w.remote_id));
+        let added = 0;
+        for (const rw of (data.widgets || [])) {
+            if (!byRemote.has(rw.id)) {
+                local.unshift({
+                    local_id: `wr_${rw.id}`,
+                    remote_id: rw.id,
+                    title: rw.title,
+                    description: rw.description,
+                    category: rw.category,
+                    accent: rw.accent,
+                    html: rw.html,
+                    author_username: rw.author_username,
+                    updated_at: rw.updated_at
+                });
+                added++;
+            }
+        }
+        writeLocalWidgets(local);
+        renderWidgetsGrid();
+        if (showToast) showHubToast(added ? `Synced ${added} new team widget(s) into local storage` : 'Team widgets up to date');
+    } catch (err) {
+        if (showToast) showHubToast(err.message || 'Widget sync failed', true);
+    }
+}
+
+async function deleteHtmlWidget(localId) {
+    const local = readLocalWidgets();
+    const target = local.find(w => w.local_id === localId);
+    if (!target) return;
+    if (target.remote_id && confirm('Also delete the shared team copy from the database?')) {
+        try {
+            await fetch(`/api/widgets?id=${target.remote_id}`, { method: 'DELETE', headers: getAuthHeaders() });
+        } catch {}
+    }
+    writeLocalWidgets(local.filter(w => w.local_id !== localId));
+    renderWidgetsGrid();
+    showHubToast('Widget removed');
+}
+
+function exportLocalWidgetsJson() {
+    const blob = new Blob([JSON.stringify(readLocalWidgets(), null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `infinitynet-widgets-${hubState.user?.group_id || 'team'}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+}
+
+async function importLocalWidgetsJson(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+        const items = JSON.parse(await file.text());
+        if (!Array.isArray(items)) throw new Error('Expected a JSON array of widgets');
+        const local = readLocalWidgets();
+        for (const it of items) {
+            if (it && it.title && it.html) {
+                local.unshift({
+                    local_id: `wi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    remote_id: null,
+                    title: String(it.title).slice(0, 80),
+                    description: String(it.description || '').slice(0, 200),
+                    category: String(it.category || 'CUSTOM').toUpperCase(),
+                    accent: String(it.accent || '#10b981'),
+                    html: String(it.html),
+                    author_username: hubState.user?.username || 'import',
+                    updated_at: new Date().toISOString()
+                });
+            }
+        }
+        writeLocalWidgets(local);
+        renderWidgetsGrid();
+        showHubToast('Widgets imported to local storage');
+    } catch (err) {
+        showHubToast(err.message || 'Invalid widget JSON', true);
+    }
+}
+
+function renderWidgetsGrid() {
+    const grid = document.getElementById('widgets-grid');
+    if (!grid) return;
+    const widgets = readLocalWidgets();
+    if (!widgets.length) {
+        grid.innerHTML = '<div class="md:col-span-2 liquid-glass p-6 text-center text-sm text-slate-400">No HTML widgets yet. Click <strong>+ Add Widget</strong> or <strong>Sync Team Widgets</strong> to pull shared apps into your local storage.</div>';
+        return;
+    }
+    grid.innerHTML = '';
+    widgets.forEach((w) => {
+        const card = document.createElement('div');
+        card.className = 'liquid-glass p-4 space-y-2.5';
+        card.style.borderColor = `${w.accent || '#10b981'}44`;
+
+        const header = document.createElement('div');
+        header.className = 'flex items-start justify-between gap-2';
+        header.innerHTML = `<div class="min-w-0">
+            <div class="font-mono-tech text-[10px]" style="color:${escapeHtml(w.accent || '#10b981')}">${escapeHtml(w.category || 'TOOL')} ${w.remote_id ? '· SHARED' : '· LOCAL'}</div>
+            <div class="font-bold text-white truncate">${escapeHtml(w.title)}</div>
+            <div class="text-xs text-slate-400 truncate">${escapeHtml(w.description || `By @${w.author_username || 'local'}`)}</div>
+        </div>`;
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn-glass px-2.5 py-1 text-[11px] text-rose-300 border-rose-500/35';
+        delBtn.textContent = 'Remove';
+        delBtn.onclick = () => deleteHtmlWidget(w.local_id);
+        header.appendChild(delBtn);
+
+        const iframe = document.createElement('iframe');
+        iframe.className = 'widget-iframe';
+        iframe.setAttribute('sandbox', 'allow-scripts');
+        iframe.setAttribute('title', w.title);
+        iframe.srcdoc = String(w.html || '');
+
+        card.appendChild(header);
+        card.appendChild(iframe);
+        grid.appendChild(card);
+    });
+}
+
+// ----------------------------------------------------------------------------
+// ADMIN SETTINGS (Encrypted Team Groq Key + Data Export & Deletion)
+// ----------------------------------------------------------------------------
+async function loadTeamSettings(showToast = false) {
+    try {
+        const res = await fetch('/api/settings', { headers: getAuthHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not load settings');
+
+        const isAdmin = data.role === 'ADMIN';
+        const badge = document.getElementById('settings-groq-badge');
+        const hintRow = document.getElementById('settings-groq-hint-row');
+        const hintTxt = document.getElementById('settings-groq-hint-text');
+        const srcTxt = document.getElementById('settings-groq-source-text');
+        const form = document.getElementById('settings-groq-form');
+        const adminNote = document.getElementById('settings-admin-only-note');
+        const exportBtn = document.getElementById('settings-export-btn');
+        const deletePanel = document.getElementById('settings-delete-panel');
+        const confirmInput = document.getElementById('settings-delete-confirm');
+
+        if (badge) {
+            badge.textContent = data.groq?.configured ? `ACTIVE (${String(data.groq.key_source || 'TEAM').toUpperCase()})` : 'NOT CONFIGURED';
+            badge.className = `glass-well px-2.5 py-0.5 font-mono-tech text-[10px] ${data.groq?.configured ? 'text-emerald-300' : 'text-amber-300'}`;
+        }
+        if (hintRow && data.groq?.configured) {
+            hintRow.classList.remove('hidden');
+            if (hintTxt) hintTxt.textContent = data.groq.key_hint ? `Saved key: ${data.groq.key_hint}` : 'Using server-level GROQ_API_KEY';
+            if (srcTxt) srcTxt.textContent = data.groq.key_source || 'team';
+        } else if (hintRow) {
+            hintRow.classList.add('hidden');
+        }
+        const modelSel = document.getElementById('settings-groq-model-select');
+        if (modelSel && data.groq?.preferred_model) modelSel.value = data.groq.preferred_model;
+
+        if (form) form.classList.toggle('hidden', !isAdmin);
+        if (adminNote) adminNote.classList.toggle('hidden', isAdmin);
+        if (exportBtn) exportBtn.disabled = !isAdmin;
+        if (deletePanel) deletePanel.classList.toggle('hidden', !isAdmin);
+        if (confirmInput && data.team?.id) confirmInput.placeholder = `Type DELETE ${data.team.id} to confirm`;
+
+        const countsEl = document.getElementById('settings-data-counts');
+        if (countsEl) {
+            if (isAdmin && data.counts) {
+                countsEl.innerHTML = Object.entries(data.counts).map(([k, v]) =>
+                    `<div class="glass-well px-3 py-2 flex items-center justify-between">
+                        <span class="text-slate-400 truncate">${escapeHtml(k.replace(/_/g, ' '))}</span>
+                        <span class="text-emerald-300 font-bold">${Number(v || 0)}</span>
+                    </div>`
+                ).join('');
+            } else {
+                countsEl.innerHTML = '<div class="col-span-full text-xs text-slate-400">Data export and deletion controls are restricted to team ADMINs.</div>';
+            }
+        }
+        if (showToast) showHubToast('Settings synced');
+    } catch (err) {
+        showHubToast(err.message || 'Settings unavailable', true);
+    }
+}
+
+async function saveTeamGroqKey(e) {
+    e.preventDefault();
+    const apiKey = (document.getElementById('settings-groq-key-input')?.value || '').trim();
+    const preferredModel = document.getElementById('settings-groq-model-select')?.value || 'openai/gpt-oss-120b';
+    if (!apiKey) {
+        showHubToast('Paste your Groq API key first', true);
+        return;
+    }
+    try {
+        const res = await fetch('/api/settings', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({ action: 'save_groq_key', api_key: apiKey, preferred_model: preferredModel })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to save key');
+        document.getElementById('settings-groq-key-input').value = '';
+        showHubToast(data.message || 'Groq API key encrypted & saved');
+        await loadTeamSettings(false);
+    } catch (err) {
+        showHubToast(err.message || 'Key save failed', true);
+    }
+}
+
+async function deleteTeamGroqKey() {
+    if (!confirm('Remove your team\'s encrypted Groq API key?')) return;
+    try {
+        const res = await fetch('/api/settings', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({ action: 'delete_groq_key' })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to remove key');
+        showHubToast(data.message || 'Groq key removed');
+        await loadTeamSettings(false);
+    } catch (err) {
+        showHubToast(err.message || 'Remove failed', true);
+    }
+}
+
+async function exportTeamDataArchive() {
+    try {
+        const res = await fetch('/api/settings?action=export', { headers: getAuthHeaders() });
+        if (!res.ok) {
+            const d = await res.json().catch(() => ({}));
+            throw new Error(d.error || 'Export failed');
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `infinitynet-team-${hubState.user?.group_id || 'export'}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showHubToast('Team data archive exported');
+    } catch (err) {
+        showHubToast(err.message || 'Export failed', true);
+    }
+}
+
+async function deleteTeamData() {
+    const mod = document.getElementById('settings-delete-scope')?.value || '';
+    const confirmText = (document.getElementById('settings-delete-confirm')?.value || '').trim();
+    const scope = mod === 'all_data' ? 'all_data' : 'module';
+    try {
+        const res = await fetch('/api/settings', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({ action: 'delete_data', scope, module: mod, confirm: confirmText })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Deletion failed');
+        document.getElementById('settings-delete-confirm').value = '';
+        showHubToast(data.message || 'Data deleted');
+        await loadTeamSettings(false);
+    } catch (err) {
+        showHubToast(err.message || 'Deletion failed', true);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DASHBOARD INSTALLED APPS (from team_widgets / App Store installs)
+// ----------------------------------------------------------------------------
+async function loadDashboardInstalledApps() {
+    const grid = document.getElementById('dash-installed-apps-grid');
+    if (!grid || !hubState.user) return;
+    try {
+        const res = await fetch('/api/widgets', { headers: getAuthHeaders() });
+        const data = await res.json();
+        const items = res.ok && Array.isArray(data.widgets) ? data.widgets : [];
+        if (!items.length) {
+            grid.innerHTML = '<div class="md:col-span-2 glass-well p-4 text-center text-xs text-slate-400">No apps installed yet. Team ADMINs can install sandboxed HTML tools from the <strong>App Store</strong> onto this dashboard.</div>';
+            return;
+        }
+        grid.innerHTML = '';
+        items.slice(0, 6).forEach((w) => {
+            const card = document.createElement('div');
+            card.className = 'glass-well p-3 space-y-2';
+            card.style.borderColor = `${w.accent || '#10b981'}44`;
+            card.innerHTML = `<div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                    <div class="font-mono-tech text-[10px]" style="color:${escapeHtml(w.accent || '#10b981')}">${escapeHtml(w.category || 'TOOL')}</div>
+                    <div class="text-sm font-bold text-white truncate">${escapeHtml(w.title)}</div>
+                </div>
+            </div>`;
+            const iframe = document.createElement('iframe');
+            iframe.className = 'widget-iframe';
+            iframe.style.height = '220px';
+            iframe.setAttribute('sandbox', 'allow-scripts');
+            iframe.setAttribute('title', w.title);
+            iframe.srcdoc = String(w.html || '');
+            card.appendChild(iframe);
+            grid.appendChild(card);
+        });
+    } catch {
+        grid.innerHTML = '<div class="md:col-span-2 glass-well p-4 text-center text-xs text-slate-400">Could not load installed apps right now.</div>';
+    }
+}
+
+
+// ----------------------------------------------------------------------------
+// SHARED TEAM CALENDAR (encrypted D1, editable by any team member)
+// ----------------------------------------------------------------------------
+const calState = {
+    year: new Date().getUTCFullYear(),
+    month: new Date().getUTCMonth(), // 0-indexed
+    events: []
+};
+
+async function loadCalendarEvents(showToast = false) {
+    try {
+        const res = await fetch('/api/calendar', { headers: getAuthHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not load calendar');
+        calState.events = data.events || [];
+        renderCalendarMonth();
+        if (showToast) showHubToast('Calendar synced');
+    } catch (err) {
+        showHubToast(err.message || 'Calendar unavailable', true);
+    }
+}
+
+function shiftCalendarMonth(delta) {
+    const d = new Date(Date.UTC(calState.year, calState.month + delta, 1));
+    calState.year = d.getUTCFullYear();
+    calState.month = d.getUTCMonth();
+    renderCalendarMonth();
+}
+
+function renderCalendarMonth() {
+    const label = document.getElementById('cal-month-label');
+    const grid = document.getElementById('cal-month-grid');
+    const upcoming = document.getElementById('cal-upcoming-list');
+    if (label) {
+        label.textContent = new Date(Date.UTC(calState.year, calState.month, 1)).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    }
+    if (grid) {
+        const firstDay = new Date(Date.UTC(calState.year, calState.month, 1)).getUTCDay();
+        const daysInMonth = new Date(Date.UTC(calState.year, calState.month + 1, 0)).getUTCDate();
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const cells = [];
+        for (let i = 0; i < firstDay; i++) cells.push('<div class="cal-day-cell opacity-25"></div>');
+        for (let d = 1; d <= daysInMonth; d++) {
+            const iso = `${calState.year}-${String(calState.month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            const dayEvents = calState.events.filter(ev => ev.event_date === iso);
+            const badges = dayEvents.slice(0, 2).map(ev =>
+                `<div class="truncate text-[9px] font-mono-tech px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-200 mt-0.5">${escapeHtml(ev.title)}</div>`
+            ).join('');
+            const more = dayEvents.length > 2 ? `<div class="text-[9px] text-slate-400">+${dayEvents.length - 2} more</div>` : '';
+            cells.push(`<button type="button" onclick="openCalendarEditor('${iso}')" class="cal-day-cell ${iso === todayStr ? 'cal-day-today' : ''}">
+                <div class="font-mono-tech text-[10px] font-bold ${iso === todayStr ? 'text-emerald-300' : 'text-slate-300'}">${d}</div>
+                ${badges}${more}
+            </button>`);
+        }
+        grid.innerHTML = cells.join('');
+    }
+    if (upcoming) {
+        if (!calState.events.length) {
+            upcoming.innerHTML = '<div class="text-xs text-slate-400">No events yet. Click + Add Event or click any day on the calendar.</div>';
+        } else {
+            upcoming.innerHTML = calState.events.map(ev =>
+                `<button type="button" onclick="openCalendarEditor('${ev.event_date}', ${ev.id})" class="w-full text-left glass-well p-2.5 space-y-0.5 hover:border-emerald-400/50 transition">
+                    <div class="flex items-center justify-between font-mono-tech text-[10px]">
+                        <span class="text-emerald-300 font-bold">${escapeHtml(ev.event_date)}${ev.start_time ? ' · ' + escapeHtml(ev.start_time) : ''}</span>
+                        <span class="text-slate-400">${escapeHtml(ev.category)}</span>
+                    </div>
+                    <div class="text-xs font-bold text-white truncate">${escapeHtml(ev.title)}</div>
+                    ${ev.location ? `<div class="text-[11px] text-slate-400 truncate">${escapeHtml(ev.location)}</div>` : ''}
+                </button>`
+            ).join('');
+        }
+    }
+}
+
+function openCalendarEditor(dateStr = '', eventId = null) {
+    const form = document.getElementById('cal-editor-form');
+    if (!form) return;
+    form.classList.remove('hidden');
+    const existing = eventId ? calState.events.find(e => e.id === eventId) : null;
+    document.getElementById('cal-event-id').value = existing ? String(existing.id) : '';
+    document.getElementById('cal-editor-heading').textContent = existing ? '// EDIT TEAM EVENT' : '// NEW TEAM EVENT';
+    document.getElementById('cal-title-input').value = existing?.title || '';
+    document.getElementById('cal-date-input').value = existing?.event_date || dateStr || new Date().toISOString().slice(0, 10);
+    document.getElementById('cal-start-input').value = existing?.start_time || '';
+    document.getElementById('cal-end-input').value = existing?.end_time || '';
+    document.getElementById('cal-category-input').value = existing?.category || 'BUILD';
+    document.getElementById('cal-location-input').value = existing?.location || '';
+    document.getElementById('cal-notes-input').value = existing?.notes || '';
+    document.getElementById('cal-delete-btn').classList.toggle('hidden', !existing);
+    form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function closeCalendarEditor() {
+    document.getElementById('cal-editor-form')?.classList.add('hidden');
+}
+
+async function saveCalendarEvent(e) {
+    e.preventDefault();
+    const id = document.getElementById('cal-event-id').value;
+    const payload = {
+        ...(id ? { id: Number(id) } : {}),
+        title: document.getElementById('cal-title-input').value.trim(),
+        event_date: document.getElementById('cal-date-input').value,
+        start_time: document.getElementById('cal-start-input').value,
+        end_time: document.getElementById('cal-end-input').value,
+        category: document.getElementById('cal-category-input').value,
+        location: document.getElementById('cal-location-input').value.trim(),
+        notes: document.getElementById('cal-notes-input').value.trim()
+    };
+    try {
+        const res = await fetch('/api/calendar', {
+            method: id ? 'PUT' : 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not save event');
+        closeCalendarEditor();
+        await loadCalendarEvents(false);
+        showHubToast(id ? 'Event updated' : 'Encrypted event added');
+    } catch (err) {
+        showHubToast(err.message || 'Save failed', true);
+    }
+}
+
+async function deleteCalendarEvent() {
+    const id = document.getElementById('cal-event-id').value;
+    if (!id || !confirm('Delete this team calendar event?')) return;
+    try {
+        const res = await fetch(`/api/calendar?id=${encodeURIComponent(id)}`, { method: 'DELETE', headers: getAuthHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Delete failed');
+        closeCalendarEditor();
+        await loadCalendarEvents(false);
+        showHubToast('Event deleted');
+    } catch (err) {
+        showHubToast(err.message || 'Delete failed', true);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// HTML TOOL APP STORE (publish encrypted, ADMIN install to dashboard)
+// ----------------------------------------------------------------------------
+function toggleAppStorePublisher(show) {
+    document.getElementById('appstore-publish-form')?.classList.toggle('hidden', !show);
+}
+
+async function loadAppStoreListings(showToast = false) {
+    const grid = document.getElementById('appstore-grid');
+    if (!grid) return;
+    try {
+        const res = await fetch('/api/appstore', { headers: getAuthHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not load App Store');
+        const listings = data.listings || [];
+        const isAdmin = Boolean(data.is_admin);
+        if (!listings.length) {
+            grid.innerHTML = '<div class="md:col-span-2 liquid-glass p-6 text-center text-sm text-slate-400">No community apps published yet. Click <strong>+ Publish HTML Tool</strong> to share your team&apos;s tool!</div>';
+            return;
+        }
+        grid.innerHTML = '';
+        listings.forEach((item) => {
+            const card = document.createElement('div');
+            card.className = 'liquid-glass p-4 space-y-2.5';
+            card.style.borderColor = `${item.accent || '#22d3ee'}44`;
+
+            const header = document.createElement('div');
+            header.className = 'flex items-start justify-between gap-2';
+            header.innerHTML = `<div class="min-w-0">
+                <div class="font-mono-tech text-[10px]" style="color:${escapeHtml(item.accent || '#22d3ee')}">${escapeHtml(item.category)} · ${item.installs} install${item.installs === 1 ? '' : 's'}</div>
+                <div class="text-base font-bold text-white truncate">${escapeHtml(item.title)}</div>
+                <div class="text-xs text-slate-400 truncate">${escapeHtml(item.description || '')} · by ${escapeHtml(item.publisher_team || item.publisher_group_id)}</div>
+            </div>`;
+
+            const actions = document.createElement('div');
+            actions.className = 'flex gap-1.5 flex-shrink-0';
+            if (isAdmin) {
+                const instBtn = document.createElement('button');
+                instBtn.type = 'button';
+                instBtn.className = 'btn-neon px-3 py-1 text-[11px]';
+                instBtn.textContent = 'Install';
+                instBtn.onclick = () => installAppStoreListing(item.id);
+                actions.appendChild(instBtn);
+            }
+            if (item.is_owner && isAdmin) {
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'btn-glass px-2.5 py-1 text-[11px] text-rose-300 border-rose-500/35';
+                delBtn.textContent = 'Remove';
+                delBtn.onclick = () => deleteAppStoreListing(item.id);
+                actions.appendChild(delBtn);
+            }
+            header.appendChild(actions);
+
+            const iframe = document.createElement('iframe');
+            iframe.className = 'widget-iframe';
+            iframe.setAttribute('sandbox', 'allow-scripts');
+            iframe.setAttribute('title', item.title);
+            iframe.srcdoc = String(item.html || '');
+
+            card.appendChild(header);
+            card.appendChild(iframe);
+            grid.appendChild(card);
+        });
+        if (showToast) showHubToast('App Store refreshed');
+    } catch (err) {
+        showHubToast(err.message || 'App Store unavailable', true);
+    }
+}
+
+async function publishToAppStore(e) {
+    e.preventDefault();
+    const payload = {
+        action: 'publish',
+        title: document.getElementById('store-title-input').value.trim(),
+        description: document.getElementById('store-desc-input').value.trim(),
+        category: document.getElementById('store-category-input').value,
+        accent: document.getElementById('store-accent-input').value,
+        html: document.getElementById('store-html-input').value
+    };
+    try {
+        const res = await fetch('/api/appstore', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Publish failed');
+        document.getElementById('appstore-publish-form').reset();
+        toggleAppStorePublisher(false);
+        await loadAppStoreListings(false);
+        showHubToast('Encrypted tool published to App Store!');
+    } catch (err) {
+        showHubToast(err.message || 'Publish failed', true);
+    }
+}
+
+async function installAppStoreListing(listingId) {
+    try {
+        const res = await fetch('/api/appstore', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({ action: 'install', listing_id: listingId })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Install failed');
+        showHubToast(`Installed "${data.widget?.title}" onto your team Dashboard!`);
+        await loadAppStoreListings(false);
+        await loadDashboardInstalledApps();
+    } catch (err) {
+        showHubToast(err.message || 'Install failed', true);
+    }
+}
+
+async function deleteAppStoreListing(listingId) {
+    if (!confirm('Remove this tool from the App Store?')) return;
+    try {
+        const res = await fetch(`/api/appstore?id=${encodeURIComponent(listingId)}`, { method: 'DELETE', headers: getAuthHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Delete failed');
+        await loadAppStoreListings(false);
+        showHubToast('Removed from App Store');
+    } catch (err) {
+        showHubToast(err.message || 'Delete failed', true);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 14. POLLING & LIFECYCLE HOOKS
+// ----------------------------------------------------------------------------
+function startChatPolling() {
+    if (hubState.chatPollTimer) clearInterval(hubState.chatPollTimer);
+    hubState.chatPollTimer = setInterval(() => {
+        if (document.hidden || !hubState.user) return;
+        if (hubState.activeTab === 'chat') {
+            loadChannelMessages(false);
+        } else if (hubState.activeTab === 'feeds') {
+            loadCaptainAndPublicFeeds(false);
+        } else if (hubState.activeTab === 'pitlayout') {
+            Promise.all([loadScoutingLogs(), loadCaptainAndPublicFeeds(false), loadChannelMessages(false)])
+                .then(() => renderPitWidgets());
+        } else if (hubState.activeTab === 'teamcode') {
+            sendTeamCodeHeartbeat();
+        }
+    }, 4500);
+}
+
+window.addEventListener('resize', () => {
+    if (hubState.activeTab === 'fieldmap') {
+        initFieldCanvas();
+    }
+});
+
+window.addEventListener('online', () => {
+    updateNetworkStatusUI(true);
+    flushOfflineQueue(false);
+});
+
+window.addEventListener('offline', () => {
+    updateNetworkStatusUI(false);
+});
+
+window.addEventListener('DOMContentLoaded', () => {
+    applySavedUiPrefs();
+    renderScoutControls();
+    updateOfflineQueueBadge();
+    renderDashboardHome();
+    initOperatorAuth();
+});
+

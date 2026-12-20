@@ -1,0 +1,1888 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#060908">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>Infinity Net // Your Team Management Tool</title>
+    <link rel="icon" type="image/png" href="/favicon.png">
+    <link rel="apple-touch-icon" href="/favicon.png">
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
+
+    <!-- Shared Liquid Glass Stylesheet -->
+    <link rel="stylesheet" href="/styles.css?v=20261219l">
+</head>
+<body class="hacker-glass-body flex flex-col">
+
+    <!-- =================================================================== -->
+    <!-- MOBILE-RESPONSIVE TOP AUTHENTICATED HEADER                          -->
+    <!-- =================================================================== -->
+    <header class="sticky top-0 z-40 liquid-glass-header">
+        <div class="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 flex flex-col gap-2">
+            <!-- Row 1: Brand + User Badge + Quick Actions -->
+            <div class="flex items-center justify-between gap-2 min-w-0">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <a href="/" class="btn-glass px-2.5 py-1.5 text-xs flex-shrink-0" title="Back to Public Landing Page">
+                        &larr; Home
+                    </a>
+                    <div class="min-w-0">
+                        <div class="flex items-center gap-2">
+                            <span class="font-mono-tech text-xs sm:text-sm font-extrabold neon-text truncate">INFINITY NET</span>
+                            <span class="hidden sm:inline-flex items-center gap-1.5 glass-well px-2 py-0.5 font-mono-tech text-[10px] text-emerald-300">
+                                <span class="status-dot"></span> 2FA ISOLATED
+                            </span>
+                        </div>
+                        <div id="auth-user-subtitle" class="font-mono-tech text-[10px] sm:text-[11px] text-emerald-300/70 truncate">
+                            Verifying 2FA operator session...
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Quick Sync / Sign Out -->
+                <div class="flex items-center gap-1.5 flex-shrink-0">
+                    <button type="button" onclick="flushOfflineQueue(false)" id="offline-queue-btn-mobile" class="hidden btn-glass px-2.5 py-1.5 text-[11px] text-amber-300 border-amber-400/50">
+                        Sync (<span id="offline-queue-count-mobile">0</span>)
+                    </button>
+                    <button type="button" onclick="logoutOperatorSession()" class="btn-glass px-2.5 py-1.5 text-[11px]">
+                        Switch
+                    </button>
+                </div>
+            </div>
+
+            <!-- Row 2: Full-width Navigation Strip (wraps cleanly on desktop, scrollable on small phones) -->
+            <nav class="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:overflow-visible no-scrollbar pb-0.5">
+                <button type="button" onclick="switchHubTab('dashboard')" id="tab-btn-dashboard" class="btn-neon px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Dashboard
+                </button>
+                <button type="button" onclick="switchHubTab('scouting')" id="tab-btn-scouting" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Scouting
+                </button>
+                <button type="button" onclick="switchHubTab('fieldmap')" id="tab-btn-fieldmap" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Field Map
+                </button>
+                <button type="button" onclick="switchHubTab('ftcscout')" id="tab-btn-ftcscout" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    FTCScout
+                </button>
+                <button type="button" onclick="switchHubTab('chat')" id="tab-btn-chat" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Chat
+                </button>
+                <button type="button" onclick="switchHubTab('feeds')" id="tab-btn-feeds" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Captains
+                </button>
+                <button type="button" onclick="switchHubTab('pitlayout')" id="tab-btn-pitlayout" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Pit Layout
+                </button>
+                <button type="button" onclick="switchHubTab('notebooks')" id="tab-btn-notebooks" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Notebooks
+                </button>
+                <button type="button" onclick="switchHubTab('portfolios')" id="tab-btn-portfolios" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Portfolios
+                </button>
+                <button type="button" onclick="switchHubTab('requisitions')" id="tab-btn-requisitions" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Requisitions
+                </button>
+                <button type="button" onclick="switchHubTab('teamcode')" id="tab-btn-teamcode" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    TeamCode
+                </button>
+                <button type="button" onclick="switchHubTab('widgets')" id="tab-btn-widgets" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Widgets
+                </button>
+                <button type="button" onclick="switchHubTab('agent')" id="tab-btn-agent" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    AI Agent
+                </button>
+                <button type="button" onclick="switchHubTab('calendar')" id="tab-btn-calendar" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Calendar
+                </button>
+                <button type="button" onclick="switchHubTab('appstore')" id="tab-btn-appstore" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    App Store
+                </button>
+                <button type="button" onclick="switchHubTab('settings')" id="tab-btn-settings" class="btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap flex-shrink-0">
+                    Settings
+                </button>
+                <button type="button" onclick="flushOfflineQueue(false)" id="offline-queue-btn" class="hidden sm:inline-flex btn-glass px-2.5 py-1.5 text-[11px] sm:text-xs text-amber-300 border-amber-400/50 whitespace-nowrap flex-shrink-0">
+                    Sync (<span id="offline-queue-count">0</span>)
+                </button>
+            </nav>
+        </div>
+    </header>
+
+    <!-- =================================================================== -->
+    <!-- MAIN WORKSPACE                                                      -->
+    <!-- =================================================================== -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-8 py-4 sm:py-6 space-y-5">
+
+        <!-- Network & D1 Sync Status Strip -->
+        <div id="network-status-strip" class="liquid-glass px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 font-mono-tech text-xs">
+            <div class="flex items-center gap-2">
+                <span id="net-status-dot" class="status-dot"></span>
+                <span id="net-status-text" class="text-emerald-200 font-semibold text-[11px] sm:text-xs">D1 CLOUD SYNC ONLINE</span>
+            </div>
+            <div class="flex items-center gap-3 text-[11px] text-emerald-300/75">
+                <span id="user-badge-pill" class="truncate max-w-[200px] sm:max-w-none">NOT SIGNED IN</span>
+                <button type="button" onclick="logoutOperatorSession()" class="hidden lg:inline underline hover:text-emerald-300">Sign Out / Switch</button>
+                <button type="button" onclick="refreshActiveTabData()" class="underline hover:text-emerald-300">Refresh</button>
+            </div>
+        </div>
+
+        <!-- =============================================================== -->
+        <!-- TAB 0: GEMINI-STYLE DASHBOARD & TEAM ROSTER                     -->
+        <!-- =============================================================== -->
+        <section id="hub-view-dashboard" class="space-y-6">
+            <div class="max-w-3xl mx-auto pt-4 sm:pt-8 pb-2 text-center space-y-3">
+                <div class="inline-flex items-center gap-2 glass-well px-3 py-1 rounded-full font-mono-tech text-[11px] text-emerald-300">
+                    <span class="status-dot"></span>
+                    <span id="dash-team-pill">INFINITY NET // TEAM WORKSPACE</span>
+                </div>
+                <h1 class="gemini-hero-title">
+                    Hello, <span id="dash-greeting-name">Operator</span>
+                </h1>
+                <p id="dash-tagline" class="text-sm sm:text-base text-emerald-100/70">
+                    Your Team management tool — where should we build today?
+                </p>
+
+                <!-- Gemini-style elevated prompt bar -->
+                <form onsubmit="submitDashboardPrompt(event)" class="gemini-prompt-shell mt-4 p-2.5 sm:p-3 flex items-center gap-2.5">
+                    <span class="pl-2 text-emerald-300 font-mono-tech text-sm select-none" aria-hidden="true"><svg class="w-4 h-4 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg></span>
+                    <input type="text" id="dash-agent-prompt" maxlength="4000" placeholder="Ask Infinity Net AI to summarize notes, draft slides, or review parts..." class="flex-1 bg-transparent text-sm sm:text-base text-white placeholder-slate-400 outline-none px-1 py-2">
+                    <button type="submit" class="btn-neon px-4 py-2 text-xs sm:text-sm rounded-full flex-shrink-0">
+                        Run &rarr;
+                    </button>
+                </form>
+
+                <!-- Quick action pills -->
+                <div class="flex flex-wrap items-center justify-center gap-2 pt-2">
+                    <button type="button" onclick="switchHubTab('teamcode')" class="gemini-chip">&#60;/&#62; TeamCode</button>
+                    <button type="button" onclick="switchHubTab('notebooks')" class="gemini-chip"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg> Notebooks</button>
+                    <button type="button" onclick="switchHubTab('portfolios')" class="gemini-chip"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg> Portfolios</button>
+                    <button type="button" onclick="switchHubTab('chat')" class="gemini-chip"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> Team Chat</button>
+                    <button type="button" onclick="switchHubTab('widgets')" class="gemini-chip"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.9 4.9l2.1 2.1m10 10l2.1 2.1M2 12h3m14 0h3M4.9 19.1l2.1-2.1m10-10l2.1-2.1"/></svg> HTML Widgets</button>
+                    <button type="button" onclick="switchHubTab('settings')" class="gemini-chip"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6M15.5 7.5l3 3"/></svg> Admin &amp; AI Key</button>
+                </div>
+            </div>
+
+            <!-- Dashboard Grid: Quick Launchers + Team Roster -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <div class="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <button type="button" onclick="switchHubTab('teamcode')" class="gemini-launcher-card p-4 space-y-1.5">
+                        <div class="font-mono-tech text-[10px] text-emerald-300 uppercase">Encrypted Vault</div>
+                        <div class="text-base font-bold text-white">TeamCode</div>
+                        <p class="text-xs text-slate-300/80">Upload, collaborate in real time, and restore previous encrypted versions of robot code.</p>
+                    </button>
+                    <button type="button" onclick="switchHubTab('chat')" class="gemini-launcher-card p-4 space-y-1.5">
+                        <div class="font-mono-tech text-[10px] text-cyan-300 uppercase">Channels &amp; Roster</div>
+                        <div class="text-base font-bold text-white">Discord-Style Chat</div>
+                        <p class="text-xs text-slate-300/80">Categorized channels, polls, replies, reactions, and encrypted team messaging.</p>
+                    </button>
+                    <button type="button" onclick="switchHubTab('widgets')" class="gemini-launcher-card p-4 space-y-1.5">
+                        <div class="font-mono-tech text-[10px] text-violet-300 uppercase">Sandboxed Apps</div>
+                        <div class="text-base font-bold text-white">HTML Widgets</div>
+                        <p class="text-xs text-slate-300/80">Build custom mini-apps saved in local storage and share them safely with your team.</p>
+                    </button>
+                    <button type="button" onclick="switchHubTab('settings')" class="gemini-launcher-card p-4 space-y-1.5">
+                        <div class="font-mono-tech text-[10px] text-amber-300 uppercase">Admin &amp; Themes</div>
+                        <div class="text-base font-bold text-white">AI Key, Export &amp; Design</div>
+                        <p class="text-xs text-slate-300/80">Upload an encrypted team Groq key, customize accent colors, or export/delete data.</p>
+                    </button>
+                </div>
+
+                <!-- Live Team Roster Panel -->
+                <div class="lg:col-span-4 liquid-glass p-4 sm:p-5 space-y-3">
+                    <div class="flex items-center justify-between border-b border-emerald-500/20 pb-2.5">
+                        <div>
+                            <h2 class="font-mono-tech text-xs font-bold neon-text uppercase">// TEAM ROSTER</h2>
+                            <p class="text-[11px] text-slate-300/75" id="dash-roster-count">Loading members...</p>
+                        </div>
+                        <button type="button" onclick="refreshGroupRoster()" class="btn-glass px-2.5 py-1 text-[11px]">Sync</button>
+                    </div>
+                    <div id="dash-roster-list" class="space-y-2 max-h-[300px] overflow-y-auto scroll-glass pr-1"></div>
+                </div>
+            </div>
+
+            <!-- Installed Team Apps (Downloaded by Admin from App Store) -->
+            <div id="dash-installed-apps-section" class="liquid-glass p-4 sm:p-5 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                    <div>
+                        <h2 class="font-mono-tech text-xs font-bold neon-text uppercase">// INSTALLED DASHBOARD APPS</h2>
+                        <p class="text-[11px] text-slate-300/75">Sandboxed HTML tools installed by your team ADMIN from the App Store.</p>
+                    </div>
+                    <div class="flex gap-2">
+                        <button type="button" onclick="loadDashboardInstalledApps()" class="btn-glass px-2.5 py-1 text-[11px]">Refresh</button>
+                        <button type="button" onclick="switchHubTab('appstore')" class="btn-neon px-3 py-1 text-[11px]">Browse App Store</button>
+                    </div>
+                </div>
+                <div id="dash-installed-apps-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 1: FTC MATCH & PIT SCOUTING                                 -->
+        <!-- =============================================================== -->
+        <section id="hub-view-scouting" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+            <!-- Left Column (7 cols): Live Match Scouting Console -->
+            <div class="lg:col-span-7 liquid-glass p-4 sm:p-6 space-y-4">
+                <div class="flex items-center justify-between border-b border-emerald-500/20 pb-3">
+                    <div>
+                        <h1 class="font-mono-tech text-sm sm:text-lg font-extrabold neon-text">// MATCH SCOUTING TERMINAL</h1>
+                        <p class="text-xs text-emerald-200/70">Logs strictly to your Group D1 database (or queues offline).</p>
+                    </div>
+                    <div class="text-right font-mono-tech">
+                        <div class="text-[10px] text-emerald-300/60">LIVE SCORE</div>
+                        <div id="scout-live-total" class="text-2xl font-extrabold neon-text">0</div>
+                    </div>
+                </div>
+
+                <!-- Match & Team Metadata -->
+                <div class="grid grid-cols-12 gap-2.5 sm:gap-3">
+                    <div class="col-span-6 sm:col-span-4">
+                        <label for="scout-team-number" class="block font-mono-tech text-[11px] text-emerald-300/80 mb-1">TEAM # *</label>
+                        <div class="flex gap-1.5">
+                            <input type="text" id="scout-team-number" inputmode="numeric" maxlength="6" placeholder="17034" value="17034" class="input-glass h-11 px-3 text-sm font-bold">
+                            <button type="button" onclick="lookupTeamInFtcScoutFromForm()" class="btn-glass px-2.5 h-11 text-[11px]" title="Lookup Team on FTCScout">
+                                API
+                            </button>
+                        </div>
+                    </div>
+                    <div class="col-span-6 sm:col-span-4">
+                        <label for="scout-team-name" class="block font-mono-tech text-[11px] text-emerald-300/80 mb-1">TEAM NAME</label>
+                        <input type="text" id="scout-team-name" maxlength="64" placeholder="Infinity Net" class="input-glass h-11 px-3 text-xs">
+                    </div>
+                    <div class="col-span-6 sm:col-span-2">
+                        <label for="scout-match-number" class="block font-mono-tech text-[11px] text-emerald-300/80 mb-1">MATCH *</label>
+                        <input type="number" id="scout-match-number" min="1" max="999" value="1" class="input-glass h-11 px-2.5 text-sm font-bold text-center">
+                    </div>
+                    <div class="col-span-6 sm:col-span-2">
+                        <label for="scout-alliance" class="block font-mono-tech text-[11px] text-emerald-300/80 mb-1">STATION</label>
+                        <select id="scout-alliance" class="input-glass h-11 px-2 text-xs font-bold">
+                            <option value="RED 1">RED 1</option>
+                            <option value="RED 2">RED 2</option>
+                            <option value="BLUE 1">BLUE 1</option>
+                            <option value="BLUE 2">BLUE 2</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Phase 1: Autonomous (0:30) -->
+                <div class="glass-well p-3.5 sm:p-4 space-y-3">
+                    <div class="flex items-center justify-between font-mono-tech text-xs">
+                        <span class="font-bold text-emerald-300">01 // AUTONOMOUS (0:30)</span>
+                        <span class="text-emerald-400 font-bold">+<span id="scout-auto-sub">0</span> pts</span>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <button type="button" onclick="toggleScoutFlag('autoLeave')" id="flag-autoLeave" class="btn-glass h-11 px-3 justify-between text-xs">
+                            <span>Auto Leave</span>
+                            <span class="text-emerald-400">+3</span>
+                        </button>
+                        <button type="button" onclick="toggleScoutFlag('autoPark')" id="flag-autoPark" class="btn-glass h-11 px-3 justify-between text-xs">
+                            <span>Auto Park</span>
+                            <span class="text-emerald-400">+5</span>
+                        </button>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono-tech text-xs">
+                        <div class="flex items-center justify-between bg-black/40 border border-emerald-500/20 rounded-lg px-3 py-2">
+                            <span>Auto Hive Tips (+20)</span>
+                            <div class="flex items-center gap-2">
+                                <button type="button" onclick="stepScoutCount('autoHiveTips', -1)" class="btn-glass w-9 h-9">&minus;</button>
+                                <span id="cnt-autoHiveTips" class="w-5 text-center font-bold">0</span>
+                                <button type="button" onclick="stepScoutCount('autoHiveTips', 1)" class="btn-glass w-9 h-9">+</button>
+                            </div>
+                        </div>
+                        <div class="flex items-center justify-between bg-black/40 border border-emerald-500/20 rounded-lg px-3 py-2">
+                            <span>Auto Top Cells (+2)</span>
+                            <div class="flex items-center gap-2">
+                                <button type="button" onclick="stepScoutCount('autoCells', -1)" class="btn-glass w-9 h-9">&minus;</button>
+                                <span id="cnt-autoCells" class="w-5 text-center font-bold">0</span>
+                                <button type="button" onclick="stepScoutCount('autoCells', 1)" class="btn-glass w-9 h-9">+</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Phase 2: TeleOp (2:00) -->
+                <div class="glass-well p-3.5 sm:p-4 space-y-3">
+                    <div class="flex items-center justify-between font-mono-tech text-xs">
+                        <span class="font-bold text-emerald-300">02 // TELEOP HIVE &amp; GARDEN (2:00)</span>
+                        <span class="text-emerald-400 font-bold">+<span id="scout-tele-sub">0</span> pts</span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-mono-tech text-xs">
+                        <div class="flex items-center justify-between bg-black/40 border border-emerald-500/20 rounded-lg px-3 py-2">
+                            <span>Hive Tips (+20)</span>
+                            <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="stepScoutCount('teleHiveTips', -1)" class="btn-glass w-9 h-9">&minus;</button>
+                                <span id="cnt-teleHiveTips" class="w-5 text-center font-bold">0</span>
+                                <button type="button" onclick="stepScoutCount('teleHiveTips', 1)" class="btn-glass w-9 h-9">+</button>
+                            </div>
+                        </div>
+                        <div class="flex items-center justify-between bg-black/40 border border-emerald-500/20 rounded-lg px-3 py-2">
+                            <span>Top Cells (+2)</span>
+                            <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="stepScoutCount('teleCells', -1)" class="btn-glass w-9 h-9">&minus;</button>
+                                <span id="cnt-teleCells" class="w-5 text-center font-bold">0</span>
+                                <button type="button" onclick="stepScoutCount('teleCells', 1)" class="btn-glass w-9 h-9">+</button>
+                            </div>
+                        </div>
+                        <div class="flex items-center justify-between bg-black/40 border border-emerald-500/20 rounded-lg px-3 py-2">
+                            <span>Garden (+1)</span>
+                            <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="stepScoutCount('teleGarden', -1)" class="btn-glass w-9 h-9">&minus;</button>
+                                <span id="cnt-teleGarden" class="w-5 text-center font-bold">0</span>
+                                <button type="button" onclick="stepScoutCount('teleGarden', 1)" class="btn-glass w-9 h-9">+</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Phase 3: Endgame & Match Outcome -->
+                <div class="glass-well p-3.5 sm:p-4 space-y-3">
+                    <div class="flex items-center justify-between font-mono-tech text-xs">
+                        <span class="font-bold text-emerald-300">03 // FLOWERS &amp; ENDGAME (LAST 1:00)</span>
+                        <span class="text-emerald-400 font-bold">+<span id="scout-end-sub">0</span> pts</span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-mono-tech text-xs">
+                        <div class="flex items-center justify-between bg-black/40 border border-emerald-500/20 rounded-lg px-3 py-2">
+                            <span>Flowers (+2)</span>
+                            <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="stepScoutCount('endFlowers', -1)" class="btn-glass w-9 h-9">&minus;</button>
+                                <span id="cnt-endFlowers" class="w-5 text-center font-bold">0</span>
+                                <button type="button" onclick="stepScoutCount('endFlowers', 1)" class="btn-glass w-9 h-9">+</button>
+                            </div>
+                        </div>
+                        <div class="flex items-center justify-between bg-black/40 border border-emerald-500/20 rounded-lg px-3 py-2">
+                            <span>Nectar (+5)</span>
+                            <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="stepScoutCount('endNectar', -1)" class="btn-glass w-9 h-9">&minus;</button>
+                                <span id="cnt-endNectar" class="w-5 text-center font-bold">0</span>
+                                <button type="button" onclick="stepScoutCount('endNectar', 1)" class="btn-glass w-9 h-9">+</button>
+                            </div>
+                        </div>
+                        <button type="button" onclick="toggleScoutFlag('endPark')" id="flag-endPark" class="btn-glass h-11 px-3 justify-between text-xs">
+                            <span>End Park</span>
+                            <span class="text-emerald-400">+5</span>
+                        </button>
+                    </div>
+
+                    <div class="grid grid-cols-3 gap-2 pt-1 font-mono-tech text-xs">
+                        <button type="button" onclick="setScoutOutcome('WIN')" id="out-WIN" class="btn-glass btn-glass-active py-2.5 text-emerald-300">WIN</button>
+                        <button type="button" onclick="setScoutOutcome('LOSS')" id="out-LOSS" class="btn-glass py-2.5 text-rose-300">LOSS</button>
+                        <button type="button" onclick="setScoutOutcome('TIE')" id="out-TIE" class="btn-glass py-2.5 text-amber-300">TIE</button>
+                    </div>
+
+                    <input type="text" id="scout-notes" maxlength="280" placeholder="Pit/driver observations (e.g., fast A-frame tipper, smooth auto)..." class="input-glass h-11 px-3 text-xs">
+                </div>
+
+                <!-- Reset & Submit Controls -->
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <button type="button" onclick="resetScoutForm()" class="btn-glass px-4 py-2.5 text-xs">
+                        Reset Form
+                    </button>
+                    <button type="button" onclick="submitScoutingLog()" id="btn-submit-scout" class="btn-neon px-5 py-3 text-xs sm:text-sm">
+                        Transmit Match to D1 &rarr;
+                    </button>
+                </div>
+            </div>
+
+            <!-- Right Column (5 cols): Live D1 Scouting Database Feed -->
+            <div class="lg:col-span-5 liquid-glass p-4 sm:p-5 space-y-4">
+                <div class="flex items-center justify-between border-b border-emerald-500/20 pb-3">
+                    <h2 class="font-mono-tech text-sm font-extrabold neon-text">
+                        // GROUP SCOUTING LOGS (<span id="scouting-feed-count">0</span>)
+                    </h2>
+                    <button type="button" onclick="loadScoutingLogs()" class="btn-glass px-2.5 py-1 text-[11px]">
+                        Reload
+                    </button>
+                </div>
+
+                <form onsubmit="event.preventDefault(); loadScoutingLogs();" class="flex gap-2">
+                    <input type="text" id="filter-scout-team" inputmode="numeric" maxlength="6" placeholder="Filter Team # (e.g. 17034)..." class="input-glass h-10 px-3 text-xs">
+                    <button type="submit" class="btn-glass px-3 h-10 text-xs">Filter</button>
+                    <button type="button" onclick="clearTeamFilter()" class="btn-glass px-2.5 h-10 text-xs">All</button>
+                </form>
+
+                <div id="scouting-logs-list" class="space-y-2.5 max-h-[560px] overflow-y-auto scroll-glass pr-1"></div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 2: INTERACTIVE FTC FIELD MAP & STRATEGY DIAGRAM             -->
+        <!-- =============================================================== -->
+        <section id="hub-view-fieldmap" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <!-- Field Canvas & Drawing Tools (8 cols) -->
+            <div class="lg:col-span-8 liquid-glass p-4 sm:p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/20 pb-3">
+                    <div>
+                        <h2 class="font-mono-tech text-sm sm:text-lg font-extrabold neon-text">// FTC TACTICAL FIELD MAP &amp; PATH PLANNER</h2>
+                        <p class="text-xs text-emerald-200/70">Draw autonomous trajectories, TeleOp cycle routes, and drop robot waypoints directly on the 12&times;12 ft field.</p>
+                    </div>
+                    <div class="flex items-center gap-1.5 font-mono-tech text-xs">
+                        <button type="button" onclick="undoFieldStroke()" class="btn-glass px-3 py-1.5 text-xs">Undo</button>
+                        <button type="button" onclick="clearFieldCanvas()" class="btn-glass px-3 py-1.5 text-xs text-rose-300 border-rose-400/40">Clear</button>
+                    </div>
+                </div>
+
+                <!-- Drawing Palette -->
+                <div class="flex flex-wrap items-center gap-2 font-mono-tech text-xs">
+                    <button type="button" onclick="setFieldTool('auto')" id="ftool-auto" class="btn-glass btn-glass-active px-3 py-2 text-xs">
+                        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span> Auto Path
+                    </button>
+                    <button type="button" onclick="setFieldTool('teleop')" id="ftool-teleop" class="btn-glass px-3 py-2 text-xs">
+                        <span class="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block"></span> TeleOp Cycle
+                    </button>
+                    <button type="button" onclick="setFieldTool('defense')" id="ftool-defense" class="btn-glass px-3 py-2 text-xs">
+                        <span class="w-2.5 h-2.5 rounded-full bg-rose-400 inline-block"></span> Defense / Block
+                    </button>
+                    <button type="button" onclick="setFieldTool('pin')" id="ftool-pin" class="btn-glass px-3 py-2 text-xs">
+                        <span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span> Tap Waypoint
+                    </button>
+                    <button type="button" onclick="toggleFieldOrientation()" id="ftool-flip" class="btn-glass px-3 py-2 text-xs ml-auto">
+                        Flip Alliance View
+                    </button>
+                </div>
+
+                <!-- 1:1 Aspect Field Canvas Container -->
+                <div class="glass-well p-2 sm:p-3 flex items-center justify-center">
+                    <div id="field-canvas-wrapper" class="relative w-full max-w-[540px] aspect-square rounded-xl overflow-hidden border border-emerald-500/35 bg-[#040c08]">
+                        <canvas id="field-strategy-canvas"></canvas>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tactical Playbook Presets & Strategy Broadcast (4 cols) -->
+            <div class="lg:col-span-4 liquid-glass p-4 sm:p-5 space-y-4">
+                <div class="font-mono-tech text-xs font-extrabold neon-text border-b border-emerald-500/20 pb-2.5">
+                    // AUTO PRESETS &amp; PLAYBOOK
+                </div>
+
+                <div class="space-y-2 font-mono-tech text-xs">
+                    <button type="button" onclick="loadFieldPreset('red_high_auto')" class="btn-glass w-full justify-between px-3 py-2.5 text-xs">
+                        <span>RED // High-Score Spike + Park</span>
+                        <span class="text-rose-400">RED</span>
+                    </button>
+                    <button type="button" onclick="loadFieldPreset('blue_cycle_auto')" class="btn-glass w-full justify-between px-3 py-2.5 text-xs">
+                        <span>BLUE // Rapid Hive Cycle Route</span>
+                        <span class="text-sky-400">BLUE</span>
+                    </button>
+                    <button type="button" onclick="loadFieldPreset('midfield_defense')" class="btn-glass w-full justify-between px-3 py-2.5 text-xs">
+                        <span>ENDGAME // Chokepoint Defense</span>
+                        <span class="text-amber-300">DEF</span>
+                    </button>
+                </div>
+
+                <div class="glass-well p-3 space-y-2 font-mono-tech text-xs">
+                    <div class="text-emerald-300 font-bold">FIELD LEGEND (12FT &times; 12FT)</div>
+                    <div class="text-[11px] text-emerald-200/75 space-y-1">
+                        <div>&bull; 6&times;6 Foam Tile Grid (24&quot; per tile)</div>
+                        <div>&bull; Left/Right Alliance Submersible &amp; Hives</div>
+                        <div>&bull; Corner Observation / Park Zones</div>
+                        <div>&bull; Tap with <strong class="text-amber-300">Waypoint</strong> to number stops (W1, W2...)</div>
+                    </div>
+                </div>
+
+                <div class="space-y-2">
+                    <label for="field-strategy-note" class="block font-mono-tech text-[11px] text-emerald-300/80">
+                        DRIVE TEAM PLAY CALL NOTE
+                    </label>
+                    <textarea id="field-strategy-note" rows="3" maxlength="240" placeholder="e.g. Auto: Score preload + 2 top cells, park far observation zone before 0:28..." class="input-glass p-2.5 text-xs"></textarea>
+                    <button type="button" onclick="postFieldStrategyToChat()" class="btn-neon w-full py-2.5 text-xs">
+                        Send Play Note to #drive-team &rarr;
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 3: FTCSCOUT LIVE API TELEMETRY (ENHANCED STATS & 2026)      -->
+        <!-- =============================================================== -->
+        <section id="hub-view-ftcscout" class="hidden space-y-5">
+            <div class="liquid-glass p-4 sm:p-6 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/20 pb-3">
+                    <div>
+                        <h2 class="font-mono-tech text-sm sm:text-lg font-extrabold neon-text">// FTCSCOUT.ORG TELEMETRY &amp; OPR ANALYTICS</h2>
+                        <p class="text-xs text-emerald-200/70">Inspect OPR breakdowns, global percentiles, season win-loss records, and event rankings.</p>
+                    </div>
+                </div>
+
+                <form onsubmit="fetchFtcScoutData(event)" class="grid grid-cols-12 gap-2.5 sm:gap-3 items-end">
+                    <div class="col-span-6 sm:col-span-4">
+                        <label for="ftcscout-team-input" class="block font-mono-tech text-[11px] text-emerald-300/80 mb-1">FTC TEAM NUMBER *</label>
+                        <input type="text" id="ftcscout-team-input" inputmode="numeric" maxlength="6" value="17034" required placeholder="e.g. 17034" class="input-glass h-11 px-3 text-sm font-bold">
+                    </div>
+                    <div class="col-span-6 sm:col-span-4">
+                        <label for="ftcscout-season-select" class="block font-mono-tech text-[11px] text-emerald-300/80 mb-1">FTC SEASON</label>
+                        <select id="ftcscout-season-select" class="input-glass h-11 px-3 text-xs font-bold">
+                            <option value="2026" selected>2026–2027 (CURRENT SEASON)</option>
+                            <option value="2025">2025–2026 (DECODE)</option>
+                            <option value="2024">2024–2025 (INTO THE DEEP)</option>
+                            <option value="2023">2023–2024 (CENTERSTAGE)</option>
+                            <option value="2022">2022–2023 (POWERPLAY)</option>
+                        </select>
+                    </div>
+                    <div class="col-span-12 sm:col-span-4 flex gap-2">
+                        <button type="submit" id="btn-fetch-ftcscout" class="btn-neon flex-1 h-11 px-4 text-xs sm:text-sm">
+                            Query FTCScout &rarr;
+                        </button>
+                    </div>
+                </form>
+            </div>
+
+            <div id="ftcscout-results-container" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div class="lg:col-span-12 liquid-glass p-6 text-center font-mono-tech text-xs text-emerald-300/65">
+                    Enter an FTC team number above and click <strong class="text-emerald-300">Query FTCScout</strong> to load full OPR breakdown, percentiles, and event records.
+                </div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 4: SPECIALIZED GROUP CHAT (POLLS, REPLIES, PINS, REACTIONS) -->
+        <!-- =============================================================== -->
+        <section id="hub-view-chat" class="hidden">
+            <div class="discord-shell grid grid-cols-1 lg:grid-cols-12 min-h-[600px]">
+                <!-- Left Discord Channel Sidebar -->
+                <aside class="lg:col-span-3 discord-sidebar p-3.5 flex flex-col gap-3">
+                    <div class="flex items-center justify-between border-b border-white/10 pb-2.5">
+                        <div class="min-w-0">
+                            <div class="font-mono-tech text-xs font-extrabold text-white truncate">INFINITY NET</div>
+                            <div class="text-[10px] text-emerald-300/75 font-mono-tech">ENCRYPTED SERVER</div>
+                        </div>
+                        <span id="chat-group-tag" class="glass-well px-2 py-0.5 font-mono-tech text-[10px] text-emerald-300 font-bold">
+                            GRP
+                        </span>
+                    </div>
+
+                    <div id="chat-channels-list" class="flex lg:flex-col gap-1 overflow-x-auto no-scrollbar pb-1 lg:pb-0 flex-1">
+                        <div class="hidden lg:block discord-channel-cat"><svg class="w-3 h-3 inline-block mr-1 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg> General</div>
+                        <button type="button" onclick="selectChatChannel('#general')" data-channel="#general" class="channel-btn btn-glass btn-glass-active whitespace-nowrap lg:w-full justify-between px-2.5 py-2 text-xs">
+                            <span># general</span>
+                            <span class="text-[10px] text-emerald-300/70 ml-2">ALL</span>
+                        </button>
+                        <div class="hidden lg:block discord-channel-cat"><svg class="w-3 h-3 inline-block mr-1 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg> Engineering</div>
+                        <button type="button" onclick="selectChatChannel('#pit-crew')" data-channel="#pit-crew" class="channel-btn btn-glass whitespace-nowrap lg:w-full justify-between px-2.5 py-2 text-xs">
+                            <span># pit-crew</span>
+                            <span class="text-[10px] text-emerald-300/70 ml-2">HW</span>
+                        </button>
+                        <button type="button" onclick="selectChatChannel('#programming')" data-channel="#programming" class="channel-btn btn-glass whitespace-nowrap lg:w-full justify-between px-2.5 py-2 text-xs">
+                            <span># programming</span>
+                            <span class="text-[10px] text-emerald-300/70 ml-2">CODE</span>
+                        </button>
+                        <button type="button" onclick="selectChatChannel('#cad-build')" data-channel="#cad-build" class="channel-btn btn-glass whitespace-nowrap lg:w-full justify-between px-2.5 py-2 text-xs">
+                            <span># cad-build</span>
+                            <span class="text-[10px] text-emerald-300/70 ml-2">CAD</span>
+                        </button>
+                        <div class="hidden lg:block discord-channel-cat"><svg class="w-3 h-3 inline-block mr-1 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg> Competition</div>
+                        <button type="button" onclick="selectChatChannel('#drive-team')" data-channel="#drive-team" class="channel-btn btn-glass whitespace-nowrap lg:w-full justify-between px-2.5 py-2 text-xs">
+                            <span># drive-team</span>
+                            <span class="text-[10px] text-emerald-300/70 ml-2">DRIVE</span>
+                        </button>
+                        <button type="button" onclick="selectChatChannel('#scouting-intel')" data-channel="#scouting-intel" class="channel-btn btn-glass whitespace-nowrap lg:w-full justify-between px-2.5 py-2 text-xs">
+                            <span># scouting-intel</span>
+                            <span class="text-[10px] text-emerald-300/70 ml-2">DATA</span>
+                        </button>
+                    </div>
+
+                    <form onsubmit="createSpecializedChannel(event)" class="pt-2 border-t border-white/10 space-y-1.5">
+                        <label for="new-channel-name-input" class="block font-mono-tech text-[10px] text-slate-400">
+                            + CREATE TEXT CHANNEL
+                        </label>
+                        <div class="flex gap-1.5">
+                            <input type="text" id="new-channel-name-input" maxlength="24" placeholder="e.g. intake-subteam" class="input-glass h-8 px-2.5 text-xs">
+                            <button type="submit" id="btn-create-channel" class="btn-glass px-2.5 h-8 text-xs font-bold">+</button>
+                        </div>
+                    </form>
+                </aside>
+
+                <!-- Center Channel Feed & Composer -->
+                <div class="lg:col-span-7 p-4 flex flex-col gap-3 min-w-0">
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                        <div class="min-w-0">
+                            <h2 id="active-channel-title" class="font-mono-tech text-base font-extrabold text-white">#general</h2>
+                            <p class="text-[11px] text-slate-400">Polls, replies, pins &amp; reactions &bull; AES-256-GCM encrypted</p>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <input type="text" id="chat-search-input" oninput="renderCachedChatMessages()" placeholder="Search..." class="input-glass h-8 px-2.5 text-xs w-28 sm:w-40">
+                            <button type="button" onclick="togglePollComposer()" id="btn-toggle-poll" class="btn-glass px-2.5 py-1.5 text-xs">+ Poll</button>
+                            <button type="button" onclick="loadChannelMessages(true)" class="btn-glass px-2.5 py-1.5 text-xs">Sync</button>
+                            <button type="button" onclick="toggleChatMembersPanel()" class="hidden lg:inline-flex btn-glass px-2.5 py-1.5 text-xs" title="Toggle member list">Members</button>
+                        </div>
+                    </div>
+
+                    <div id="chat-pinned-bar" class="hidden glass-well px-3 py-2 font-mono-tech text-xs text-amber-200 border-amber-400/40 flex items-center justify-between gap-2">
+                        <div class="truncate" id="chat-pinned-text"></div>
+                        <span class="text-[10px] text-amber-300 font-bold flex-shrink-0">PINNED</span>
+                    </div>
+
+                    <div id="chat-error-banner" class="hidden glass-well p-3 font-mono-tech text-xs text-rose-300 border-rose-500/40"></div>
+
+                    <div id="chat-messages-feed" class="flex-1 min-h-[380px] max-h-[460px] overflow-y-auto scroll-glass space-y-1 pr-1"></div>
+
+                    <div id="chat-poll-composer" class="hidden glass-well p-3.5 space-y-2.5 border-emerald-400/40">
+                        <div class="flex items-center justify-between font-mono-tech text-xs">
+                            <span class="font-bold neon-text">// CREATE LIVE TEAM POLL</span>
+                            <button type="button" onclick="togglePollComposer()" class="text-emerald-300/70 hover:text-white">Close &times;</button>
+                        </div>
+                        <input type="text" id="poll-question-input" maxlength="140" placeholder="Poll question (e.g. Which auto path for Quals 14?)..." class="input-glass h-9 px-3 text-xs font-bold">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input type="text" id="poll-opt-1" maxlength="60" placeholder="Option 1 *" class="input-glass h-9 px-3 text-xs">
+                            <input type="text" id="poll-opt-2" maxlength="60" placeholder="Option 2 *" class="input-glass h-9 px-3 text-xs">
+                            <input type="text" id="poll-opt-3" maxlength="60" placeholder="Option 3 (optional)" class="input-glass h-9 px-3 text-xs">
+                            <input type="text" id="poll-opt-4" maxlength="60" placeholder="Option 4 (optional)" class="input-glass h-9 px-3 text-xs">
+                        </div>
+                        <div class="flex justify-end">
+                            <button type="button" onclick="submitChatPoll()" id="btn-submit-poll" class="btn-neon px-4 py-2 text-xs">
+                                Launch Poll &rarr;
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="chat-reply-banner" class="hidden glass-well px-3 py-1.5 flex items-center justify-between font-mono-tech text-xs text-emerald-200 border-emerald-400/40">
+                        <span id="chat-reply-preview-text" class="truncate">Replying to @user...</span>
+                        <button type="button" onclick="clearChatReply()" class="text-rose-300 font-bold ml-2">&times;</button>
+                    </div>
+
+                    <form onsubmit="sendChatMessage(event)" class="discord-composer-wrap p-1.5 flex items-center gap-2">
+                        <button type="button" onclick="togglePollComposer()" class="btn-glass w-9 h-9 rounded-full flex items-center justify-center text-sm font-bold flex-shrink-0" title="Create Poll">+</button>
+                        <input type="text" id="chat-message-input" maxlength="500" required placeholder="Message #general or type @groq <question>..." class="flex-1 bg-transparent text-xs sm:text-sm text-white placeholder-slate-400 outline-none px-1 py-2">
+                        <button type="button" onclick="insertAtGroq()" class="hidden sm:inline-flex btn-glass px-2.5 h-9 text-[11px] font-mono-tech text-emerald-300" title="Ask Groq AI in chat">@groq</button>
+                        <button type="submit" id="btn-send-chat" class="btn-neon px-4 h-9 text-xs flex-shrink-0 rounded-lg">
+                            Send
+                        </button>
+                    </form>
+                </div>
+
+                <!-- Right Discord Member Roster Sidebar -->
+                <aside id="chat-members-panel" class="hidden lg:flex lg:col-span-2 discord-sidebar border-r-0 border-l border-white/10 p-3 flex-col gap-2">
+                    <div class="discord-channel-cat px-1">Members</div>
+                    <div id="chat-members-list" class="space-y-1.5 overflow-y-auto scroll-glass flex-1"></div>
+                </aside>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 5: TEAM CAPTAINS FEED, ROSTER ROLES & PUBLIC ALLIANCE FEED  -->
+        <!-- =============================================================== -->
+        <section id="hub-view-feeds" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+            <!-- Left Column (6 cols): Team Captains Directives & Group Roster -->
+            <div class="lg:col-span-6 space-y-5">
+                <div class="liquid-glass p-4 sm:p-5 space-y-4">
+                    <div class="flex items-center justify-between border-b border-emerald-500/20 pb-3">
+                        <div>
+                            <h2 class="font-mono-tech text-sm sm:text-base font-extrabold neon-text">// CAPTAIN DIRECTIVES FEED</h2>
+                            <p class="text-xs text-emerald-200/70">Official strategy orders, match queues &amp; pit priorities from Team Captains.</p>
+                        </div>
+                        <button type="button" onclick="loadCaptainAndPublicFeeds(true)" class="btn-glass px-2.5 py-1.5 text-xs">
+                            Sync
+                        </button>
+                    </div>
+
+                    <!-- Captain/Admin Post Box (hidden for regular MEMBERs) -->
+                    <form id="captain-post-form" onsubmit="postCaptainDirective(event)" class="hidden space-y-2">
+                        <textarea id="captain-directive-input" rows="2" maxlength="500" required placeholder="Issue official Team Captain directive or match strategy order..." class="input-glass p-3 text-xs"></textarea>
+                        <div class="flex justify-end">
+                            <button type="submit" id="btn-post-captain" class="btn-neon px-4 py-2 text-xs">
+                                Broadcast Captain Order &rarr;
+                            </button>
+                        </div>
+                    </form>
+                    <div id="captain-readonly-notice" class="hidden glass-well px-3 py-2 font-mono-tech text-[11px] text-emerald-300/75">
+                        Read-Only Feed: Team Captains &amp; Admins post match directives here.
+                    </div>
+
+                    <div id="captain-feed-list" class="space-y-2.5 max-h-[340px] overflow-y-auto scroll-glass pr-1"></div>
+                </div>
+
+                <!-- Group Roster & Captain Role Assignment -->
+                <div class="liquid-glass p-4 sm:p-5 space-y-3">
+                    <div class="flex items-center justify-between border-b border-emerald-500/20 pb-2.5">
+                        <h3 class="font-mono-tech text-xs sm:text-sm font-extrabold neon-text">// GROUP ROSTER &amp; TEAM CAPTAINS</h3>
+                        <span class="font-mono-tech text-[10px] text-emerald-300/70">ADMIN PROMOTES CAPTAINS</span>
+                    </div>
+                    <div id="group-roster-list" class="space-y-2 max-h-[240px] overflow-y-auto scroll-glass pr-1"></div>
+                </div>
+            </div>
+
+            <!-- Right Column (6 cols): Cross-Team Public Feed -->
+            <div class="lg:col-span-6 liquid-glass p-4 sm:p-5 space-y-4">
+                <div class="flex items-center justify-between border-b border-emerald-500/20 pb-3">
+                    <div>
+                        <h2 class="font-mono-tech text-sm sm:text-base font-extrabold neon-text">// PUBLIC ALLIANCE &amp; EVENT FEED</h2>
+                        <p class="text-xs text-emerald-200/70">Global feed across all FTC groups—share pit status, alliance open slots &amp; event news.</p>
+                    </div>
+                    <button type="button" onclick="loadCaptainAndPublicFeeds(true)" class="btn-glass px-2.5 py-1.5 text-xs">
+                        Refresh
+                    </button>
+                </div>
+
+                <form onsubmit="postPublicFeedUpdate(event)" class="flex gap-2">
+                    <input type="text" id="public-feed-input" maxlength="500" required placeholder="Broadcast to all FTC teams on the Public Feed..." class="input-glass h-11 px-3 text-xs">
+                    <button type="submit" id="btn-post-public" class="btn-neon px-4 h-11 text-xs flex-shrink-0">
+                        Post &rarr;
+                    </button>
+                </form>
+
+                <div id="public-feed-list" class="space-y-2.5 max-h-[560px] overflow-y-auto scroll-glass pr-1"></div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 6: CUSTOM PIT LAYOUT MAKER & KIOSK DISPLAY                  -->
+        <!-- =============================================================== -->
+        <section id="hub-view-pitlayout" class="hidden space-y-5">
+
+            <!-- Layout Customizer Toolbar -->
+            <div id="pit-builder-controls" class="liquid-glass p-4 sm:p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-500/20 pb-3">
+                    <div>
+                        <h2 class="font-mono-tech text-sm sm:text-lg font-extrabold neon-text">// CUSTOM PIT AREA WIDGET LAYOUT MAKER</h2>
+                        <p class="text-xs text-emerald-200/70">Add, reorder, resize, and customize live pit widgets for your team monitor or tablet.</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 font-mono-tech text-xs">
+                        <button type="button" onclick="resetPitLayoutDefault()" class="btn-glass px-3 py-2 text-xs">
+                            Reset Default
+                        </button>
+                        <button type="button" onclick="togglePitKioskMode()" class="btn-neon px-4 py-2 text-xs">
+                            Enter Pit Kiosk Mode
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Add Widget Palette -->
+                <div class="flex flex-wrap items-center gap-2 font-mono-tech text-xs">
+                    <span class="text-emerald-300/75 text-[11px]">+ ADD WIDGET:</span>
+                    <button type="button" onclick="addPitWidget('timer')" class="btn-glass px-2.5 py-1.5 text-xs">Match Timer</button>
+                    <button type="button" onclick="addPitWidget('batteries')" class="btn-glass px-2.5 py-1.5 text-xs">Battery Bay</button>
+                    <button type="button" onclick="addPitWidget('checklist')" class="btn-glass px-2.5 py-1.5 text-xs">Pre-Match Checklist</button>
+                    <button type="button" onclick="addPitWidget('captains')" class="btn-glass px-2.5 py-1.5 text-xs">Captain Orders</button>
+                    <button type="button" onclick="addPitWidget('scouting')" class="btn-glass px-2.5 py-1.5 text-xs">Recent Scout Logs</button>
+                    <button type="button" onclick="addPitWidget('chat')" class="btn-glass px-2.5 py-1.5 text-xs">Live #pit-crew Feed</button>
+                </div>
+            </div>
+
+            <!-- Kiosk Exit Floating Button (shown only when in Kiosk Mode) -->
+            <div id="pit-kiosk-exit-bar" class="hidden liquid-glass px-4 py-2.5 flex items-center justify-between font-mono-tech text-xs">
+                <span class="neon-text font-extrabold">// PIT AREA LIVE TELEMETRY KIOSK</span>
+                <button type="button" onclick="togglePitKioskMode()" class="btn-glass px-3 py-1.5 text-xs">
+                    Exit Kiosk Mode &times;
+                </button>
+            </div>
+
+            <!-- Dynamic Custom Pit Widget Grid -->
+            <div id="pit-widgets-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-5 items-start"></div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 7: SHARED ENGINEERING NOTEBOOKS (DAILY DOC VIEWER/EDITOR)   -->
+        <!-- =============================================================== -->
+        <section id="hub-view-notebooks" class="hidden space-y-5">
+            <!-- Header & Action Bar -->
+            <div class="liquid-glass p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                    <div class="font-mono-tech text-[11px] neon-text font-bold">// SHARED ENGINEERING NOTEBOOK</div>
+                    <h2 class="text-lg sm:text-xl font-extrabold text-white">Daily Work Logs &amp; Team Docs</h2>
+                    <p class="text-xs text-emerald-100/70">
+                        Encrypted at rest in D1 and isolated to your group. Any team member can edit entries to keep daily records up to date.
+                    </p>
+                </div>
+                <div class="flex items-center gap-2 flex-shrink-0">
+                    <button type="button" onclick="loadNotebookEntries(true)" class="btn-glass px-3 py-2 text-xs">
+                        Refresh
+                    </button>
+                    <button type="button" onclick="startNewNotebookEntry()" class="btn-neon px-3.5 py-2 text-xs">
+                        + New Entry
+                    </button>
+                </div>
+            </div>
+
+            <!-- 2-Pane Doc Viewer & Editor -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <!-- Left Sidebar: Search, Category Filters & Entry List -->
+                <aside class="lg:col-span-4 liquid-glass p-4 space-y-3">
+                    <input
+                        type="search"
+                        id="notebook-search-input"
+                        oninput="onNotebookSearchInput(this.value)"
+                        placeholder="Search titles, tags, notes, dates..."
+                        class="input-glass h-10 px-3 text-xs"
+                    >
+                    <div id="notebook-category-filters" class="flex flex-wrap gap-1.5 font-mono-tech text-[10px]">
+                        <button type="button" onclick="filterNotebooksByCategory('ALL')" data-nb-cat="ALL" class="btn-neon px-2 py-1">ALL</button>
+                        <button type="button" onclick="filterNotebooksByCategory('GENERAL')" data-nb-cat="GENERAL" class="btn-glass px-2 py-1">GENERAL</button>
+                        <button type="button" onclick="filterNotebooksByCategory('BUILD')" data-nb-cat="BUILD" class="btn-glass px-2 py-1">BUILD</button>
+                        <button type="button" onclick="filterNotebooksByCategory('CAD')" data-nb-cat="CAD" class="btn-glass px-2 py-1">CAD</button>
+                        <button type="button" onclick="filterNotebooksByCategory('CODE')" data-nb-cat="CODE" class="btn-glass px-2 py-1">CODE</button>
+                        <button type="button" onclick="filterNotebooksByCategory('STRATEGY')" data-nb-cat="STRATEGY" class="btn-glass px-2 py-1">STRATEGY</button>
+                        <button type="button" onclick="filterNotebooksByCategory('TESTING')" data-nb-cat="TESTING" class="btn-glass px-2 py-1">TESTING</button>
+                        <button type="button" onclick="filterNotebooksByCategory('OUTREACH')" data-nb-cat="OUTREACH" class="btn-glass px-2 py-1">OUTREACH</button>
+                    </div>
+                    <div id="notebook-list" class="space-y-2 max-h-[60vh] overflow-y-auto scroll-glass pr-1">
+                        <div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">
+                            Sign in to view team notebook entries.
+                        </div>
+                    </div>
+                </aside>
+
+                <!-- Right Pane: Viewer / Editor -->
+                <div class="lg:col-span-8 liquid-glass p-4 sm:p-6">
+                    <!-- Viewer Panel -->
+                    <div id="notebook-viewer-pane" class="space-y-4">
+                        <div class="glass-well p-8 text-center space-y-2">
+                            <div class="font-mono-tech text-xs neon-text font-bold">// NO ENTRY SELECTED</div>
+                            <p class="text-xs text-emerald-100/70">
+                                Select a notebook entry on the left to read it, or click <strong class="text-white">+ New Entry</strong> to record today's work.
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Editor Panel -->
+                    <form id="notebook-editor-form" onsubmit="saveNotebookEntry(event)" class="hidden space-y-4">
+                        <div class="flex items-center justify-between gap-2 border-b border-emerald-500/20 pb-3">
+                            <div>
+                                <div id="notebook-editor-eyebrow" class="font-mono-tech text-[10px] neon-text font-bold uppercase">// NEW DAILY ENTRY</div>
+                                <h3 id="notebook-editor-heading" class="text-base sm:text-lg font-extrabold text-white">Record Daily Work</h3>
+                            </div>
+                            <button type="button" onclick="cancelNotebookEdit()" class="btn-glass px-3 py-1.5 text-xs">
+                                Cancel
+                            </button>
+                        </div>
+
+                        <div id="notebook-editor-error" class="hidden glass-well p-3 font-mono-tech text-xs text-rose-300 border-rose-500/40"></div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label for="notebook-entry-date" class="block font-mono-tech text-xs text-emerald-300 mb-1">DATE</label>
+                                <input type="date" id="notebook-entry-date" required class="input-glass h-10 px-3 text-xs font-mono-tech">
+                            </div>
+                            <div>
+                                <label for="notebook-entry-category" class="block font-mono-tech text-xs text-emerald-300 mb-1">CATEGORY</label>
+                                <select id="notebook-entry-category" class="input-glass h-10 px-3 text-xs font-mono-tech">
+                                    <option value="GENERAL">GENERAL</option>
+                                    <option value="BUILD">BUILD</option>
+                                    <option value="CAD">CAD</option>
+                                    <option value="CODE">CODE</option>
+                                    <option value="STRATEGY">STRATEGY</option>
+                                    <option value="TESTING">TESTING</option>
+                                    <option value="OUTREACH">OUTREACH</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label for="notebook-entry-title" class="block font-mono-tech text-xs text-emerald-300 mb-1">TITLE (max 120 chars)</label>
+                            <input type="text" id="notebook-entry-title" maxlength="120" required placeholder="e.g. Intake Roller v3 Assembly &amp; Cycle Tests" class="input-glass h-10 px-3 text-sm font-bold">
+                        </div>
+
+                        <div>
+                            <label for="notebook-entry-tags" class="block font-mono-tech text-xs text-emerald-300 mb-1">TAGS (comma-separated, optional)</label>
+                            <input type="text" id="notebook-entry-tags" maxlength="160" placeholder="e.g. intake, drivetrain, quals" class="input-glass h-10 px-3 text-xs font-mono-tech">
+                        </div>
+
+                        <div>
+                            <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                                <label class="block font-mono-tech text-xs text-emerald-300">DOCUMENT</label>
+                                <span id="notebook-doc-stats" class="font-mono-tech text-[10px] text-emerald-300/70">0 words &middot; 0 chars</span>
+                            </div>
+
+                            <!-- Google Docs-like Formatting Toolbar -->
+                            <div id="notebook-doc-toolbar" class="glass-well p-1.5 mb-2 flex flex-wrap items-center gap-1 font-mono-tech text-[11px] sticky top-16 z-10">
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('undo')" class="btn-glass px-2 py-1" title="Undo">&#8630;</button>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('redo')" class="btn-glass px-2 py-1" title="Redo">&#8631;</button>
+                                <span class="w-px h-5 bg-white/10 mx-0.5"></span>
+                                <select onchange="execDocBlock(this.value); this.value='p';" class="input-glass h-7 px-1.5 text-[11px] w-auto" style="width:auto;" title="Text style">
+                                    <option value="p">Normal</option>
+                                    <option value="h1">Heading 1</option>
+                                    <option value="h2">Heading 2</option>
+                                    <option value="h3">Heading 3</option>
+                                    <option value="blockquote">Quote</option>
+                                    <option value="pre">Code</option>
+                                </select>
+                                <span class="w-px h-5 bg-white/10 mx-0.5"></span>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('bold')" class="btn-glass px-2 py-1 font-extrabold" title="Bold">B</button>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('italic')" class="btn-glass px-2 py-1 italic" title="Italic">I</button>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('underline')" class="btn-glass px-2 py-1 underline" title="Underline">U</button>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('strikeThrough')" class="btn-glass px-2 py-1 line-through" title="Strikethrough">S</button>
+                                <span class="w-px h-5 bg-white/10 mx-0.5"></span>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('insertUnorderedList')" class="btn-glass px-2 py-1" title="Bullet list">&bull; List</button>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('insertOrderedList')" class="btn-glass px-2 py-1" title="Numbered list">1. List</button>
+                                <span class="w-px h-5 bg-white/10 mx-0.5"></span>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('justifyLeft')" class="btn-glass px-2 py-1" title="Align left">L</button>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('justifyCenter')" class="btn-glass px-2 py-1" title="Align center">C</button>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('justifyRight')" class="btn-glass px-2 py-1" title="Align right">R</button>
+                                <span class="w-px h-5 bg-white/10 mx-0.5"></span>
+                                <button type="button" onmousedown="event.preventDefault(); insertDocLink()" class="btn-glass px-2 py-1" title="Insert link">Link</button>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('insertHorizontalRule')" class="btn-glass px-2 py-1" title="Divider">&mdash;</button>
+                                <button type="button" onmousedown="event.preventDefault(); execDocCmd('removeFormat')" class="btn-glass px-2 py-1" title="Clear formatting">Clear</button>
+                                <button type="button" onclick="printCurrentNotebookDoc()" class="btn-glass px-2 py-1 ml-auto" title="Print / Save PDF">Print</button>
+                            </div>
+
+                            <!-- Paper-like Rich Text Editor Surface -->
+                            <div
+                                id="notebook-doc-editor"
+                                contenteditable="true"
+                                oninput="updateNotebookDocStats()"
+                                data-placeholder="Start writing your engineering doc... use headings, bullet lists, bold, links, and quotes."
+                                class="nb-doc-surface min-h-[360px] p-5 sm:p-7 rounded-xl border border-emerald-400/25 bg-[#0b110f] text-sm text-emerald-50/95 leading-relaxed focus:outline-none focus:border-emerald-400/60 shadow-inner"
+                            ></div>
+                        </div>
+
+                        <div class="flex items-center justify-end gap-2 pt-1">
+                            <button type="button" onclick="cancelNotebookEdit()" class="btn-glass px-4 py-2.5 text-xs">
+                                Cancel
+                            </button>
+                            <button type="submit" id="btn-save-notebook" class="btn-neon px-5 py-2.5 text-xs sm:text-sm">
+                                Save Document
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 8: PORTFOLIOS (GOOGLE SLIDES-LIKE DECK EDITOR & PRESENTER)  -->
+        <!-- =============================================================== -->
+        <section id="hub-view-portfolios" class="hidden space-y-4">
+            <!-- Top Deck Bar -->
+            <div class="liquid-glass p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                    <span class="font-mono-tech text-[11px] neon-text font-bold flex-shrink-0">// PORTFOLIOS</span>
+                    <select id="portfolio-deck-select" onchange="selectPortfolioDeck(this.value)" class="input-glass h-9 px-2.5 text-xs font-mono-tech max-w-[220px]">
+                        <option value="">No decks yet</option>
+                    </select>
+                    <input type="text" id="portfolio-deck-title" maxlength="120" oninput="onPortfolioTitleInput(this.value)" placeholder="Deck title..." class="input-glass h-9 px-3 text-sm font-bold max-w-[260px]">
+                    <span id="portfolio-deck-rev" class="font-mono-tech text-[10px] text-emerald-300/70"></span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">
+                    <button type="button" onclick="portfolioUndo()" class="btn-glass px-2.5 py-1.5 text-xs" title="Undo">&#8630;</button>
+                    <button type="button" onclick="portfolioRedo()" class="btn-glass px-2.5 py-1.5 text-xs" title="Redo">&#8631;</button>
+                    <button type="button" onclick="createNewPortfolioDeck()" class="btn-glass px-3 py-1.5 text-xs">+ New Deck</button>
+                    <select onchange="addPortfolioTemplateSlide(this.value); this.value='';" class="input-glass h-8 px-2 text-xs font-mono-tech" style="width:auto;" title="Add slide from template">
+                        <option value="">+ Template</option>
+                        <option value="cover">Cover Slide</option>
+                        <option value="problem-solution">Problem &rarr; Solution</option>
+                        <option value="design-matrix">Design Matrix</option>
+                        <option value="metrics">KPI / Metrics</option>
+                        <option value="outreach">Outreach Impact</option>
+                        <option value="blank">Blank Slide</option>
+                    </select>
+                    <button type="button" onclick="saveCurrentPortfolioDeck()" id="btn-save-portfolio" class="btn-neon px-3.5 py-1.5 text-xs">Save</button>
+                    <button type="button" onclick="exportPortfolioPdf()" class="btn-glass px-3 py-1.5 text-xs" title="Export deck as 16:9 PDF">PDF</button>
+                    <button type="button" onclick="exportPortfolioJson()" class="btn-glass px-2.5 py-1.5 text-xs" title="Download deck JSON">JSON</button>
+                    <label class="btn-glass px-2.5 py-1.5 text-xs cursor-pointer" title="Import deck JSON">
+                        Import<input type="file" accept=".json,application/json" onchange="importPortfolioJson(this.files[0]); this.value='';" class="hidden">
+                    </label>
+                    <button type="button" onclick="openPortfolioPresenter()" class="btn-glass px-3 py-1.5 text-xs border-emerald-400/50 text-emerald-200"><svg class="w-3 h-3 inline-block" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4l15 8-15 8z"/></svg> Present</button>
+                    <button type="button" onclick="deleteCurrentPortfolioDeck()" class="btn-glass px-2.5 py-1.5 text-xs text-rose-300 border-rose-400/40">Delete</button>
+                </div>
+            </div>
+
+            <!-- Google Slides 3-Pane Studio -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <!-- Left Filmstrip: Slide Thumbnails -->
+                <aside class="lg:col-span-2 liquid-glass p-2.5 space-y-2">
+                    <div class="flex items-center justify-between px-1 font-mono-tech text-[10px] text-emerald-300/80">
+                        <span>SLIDES</span>
+                        <span id="portfolio-slide-count">0</span>
+                    </div>
+                    <div id="portfolio-filmstrip" class="flex lg:flex-col gap-2 overflow-x-auto lg:overflow-y-auto lg:max-h-[60vh] scroll-glass pb-1 lg:pb-0">
+                        <div class="glass-well p-3 text-center font-mono-tech text-[10px] text-emerald-300/60">Create or select a deck</div>
+                    </div>
+                    <div class="grid grid-cols-3 gap-1 pt-1 border-t border-white/10 font-mono-tech text-[10px]">
+                        <button type="button" onclick="movePortfolioSlide(-1)" class="btn-glass py-1" title="Move Up">&uarr;</button>
+                        <button type="button" onclick="duplicatePortfolioSlide()" class="btn-glass py-1" title="Duplicate">Dup</button>
+                        <button type="button" onclick="movePortfolioSlide(1)" class="btn-glass py-1" title="Move Down">&darr;</button>
+                    </div>
+                    <button type="button" onclick="deletePortfolioSlide()" class="btn-glass w-full py-1 text-[10px] text-rose-300 border-rose-400/35">Remove Slide</button>
+                </aside>
+
+                <!-- Center: Live 16:9 Slide Canvas + Speaker Notes -->
+                <div class="lg:col-span-7 space-y-3">
+                    <div class="liquid-glass p-3 sm:p-4">
+                        <div id="portfolio-canvas" class="relative w-full aspect-video rounded-xl overflow-hidden border border-white/15 shadow-2xl flex flex-col justify-center p-6 sm:p-10 transition-colors" style="background:#0b110f;">
+                            <div class="text-center font-mono-tech text-xs text-emerald-300/70">Click <strong>+ New Deck</strong> to start your engineering portfolio slideshow.</div>
+                        </div>
+                    </div>
+                    <!-- Speaker Notes -->
+                    <div class="liquid-glass p-3 space-y-1.5">
+                        <label for="portfolio-speaker-notes" class="block font-mono-tech text-[10px] text-emerald-300/80 uppercase">// Speaker Notes (Judges Q&amp;A Cue)</label>
+                        <textarea id="portfolio-speaker-notes" rows="2" maxlength="2000" oninput="updateActiveSlideField('speakerNotes', this.value)" placeholder="Add talking points, metrics to highlight, or judge presentation cues..." class="input-glass p-2.5 text-xs font-mono-tech"></textarea>
+                    </div>
+                </div>
+
+                <!-- Right Inspector: Layout, Theme, Content Fields -->
+                <aside class="lg:col-span-3 liquid-glass p-3.5 space-y-3">
+                    <div class="font-mono-tech text-[11px] neon-text font-bold border-b border-emerald-500/20 pb-2">// SLIDE INSPECTOR</div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label for="slide-layout-select" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">LAYOUT</label>
+                            <select id="slide-layout-select" onchange="updateActiveSlideField('layout', this.value)" class="input-glass h-8 px-2 text-[11px] font-mono-tech">
+                                <option value="title">Title Slide</option>
+                                <option value="title-body">Title &amp; Body</option>
+                                <option value="two-column">Two Column</option>
+                                <option value="image-right">Image Right</option>
+                                <option value="blank">Blank</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="slide-accent-input" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">ACCENT</label>
+                            <input type="color" id="slide-accent-input" value="#34d399" oninput="updateActiveSlideField('accentColor', this.value)" class="w-full h-8 rounded bg-transparent border border-white/15 cursor-pointer">
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="font-mono-tech text-[10px] text-emerald-300 mb-1">THEME PRESET</div>
+                        <div class="grid grid-cols-6 gap-1.5">
+                            <button type="button" onclick="updateActiveSlideField('bgColor', '#0b110f')" class="h-6 rounded border border-white/25" style="background:#0b110f;" title="Obsidian"></button>
+                            <button type="button" onclick="updateActiveSlideField('bgColor', '#052e1c')" class="h-6 rounded border border-white/25" style="background:#052e1c;" title="Emerald"></button>
+                            <button type="button" onclick="updateActiveSlideField('bgColor', '#0f172a')" class="h-6 rounded border border-white/25" style="background:#0f172a;" title="Midnight"></button>
+                            <button type="button" onclick="updateActiveSlideField('bgColor', '#18181b')" class="h-6 rounded border border-white/25" style="background:#18181b;" title="Carbon"></button>
+                            <button type="button" onclick="updateActiveSlideField('bgColor', '#1e1b4b')" class="h-6 rounded border border-white/25" style="background:#1e1b4b;" title="Indigo"></button>
+                            <button type="button" onclick="updateActiveSlideField('bgColor', '#f4f7f6')" class="h-6 rounded border border-white/25" style="background:#f4f7f6;" title="Light Paper"></button>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label for="slide-title-input" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">TITLE</label>
+                        <input type="text" id="slide-title-input" maxlength="160" oninput="updateActiveSlideField('title', this.value)" placeholder="Slide heading" class="input-glass h-9 px-2.5 text-xs font-bold">
+                    </div>
+
+                    <div>
+                        <label for="slide-subtitle-input" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">SUBTITLE / LABEL</label>
+                        <input type="text" id="slide-subtitle-input" maxlength="240" oninput="updateActiveSlideField('subtitle', this.value)" placeholder="Optional kicker or subtitle" class="input-glass h-9 px-2.5 text-xs">
+                    </div>
+
+                    <div>
+                        <label for="slide-body-input" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">BODY (one bullet per line)</label>
+                        <textarea id="slide-body-input" rows="4" maxlength="3000" oninput="updateActiveSlideField('body', this.value)" placeholder="Key points, metrics, design trade-offs..." class="input-glass p-2 text-xs font-mono-tech"></textarea>
+                    </div>
+
+                    <div id="slide-body2-wrap" class="hidden">
+                        <label for="slide-body2-input" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">RIGHT COLUMN</label>
+                        <textarea id="slide-body2-input" rows="3" maxlength="3000" oninput="updateActiveSlideField('body2', this.value)" placeholder="Second column bullets..." class="input-glass p-2 text-xs font-mono-tech"></textarea>
+                    </div>
+
+                    <div id="slide-image-wrap" class="hidden">
+                        <label for="slide-image-input" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">IMAGE URL (https://)</label>
+                        <input type="url" id="slide-image-input" maxlength="6000" oninput="updateActiveSlideField('imageUrl', this.value)" placeholder="https://example.com/robot.png" class="input-glass h-9 px-2.5 text-xs font-mono-tech">
+                    </div>
+
+                    <div class="grid grid-cols-3 gap-2 pt-1 border-t border-white/10">
+                        <div>
+                            <label for="slide-align-select" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">ALIGN</label>
+                            <select id="slide-align-select" onchange="updateActiveSlideField('align', this.value)" class="input-glass h-8 px-1.5 text-[10px] font-mono-tech">
+                                <option value="left">Left</option>
+                                <option value="center">Center</option>
+                                <option value="right">Right</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="slide-size-select" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">SIZE</label>
+                            <select id="slide-size-select" onchange="updateActiveSlideField('fontSize', this.value)" class="input-glass h-8 px-1.5 text-[10px] font-mono-tech">
+                                <option value="compact">Small</option>
+                                <option value="normal">Normal</option>
+                                <option value="large">Large</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="slide-transition-select" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">MOTION</label>
+                            <select id="slide-transition-select" onchange="updateActiveSlideField('transition', this.value)" class="input-glass h-8 px-1.5 text-[10px] font-mono-tech">
+                                <option value="fade">Fade</option>
+                                <option value="slide">Slide</option>
+                                <option value="none">None</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label for="slide-footer-input" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">SLIDE FOOTER / WATERMARK</label>
+                        <input type="text" id="slide-footer-input" maxlength="100" oninput="updateActiveSlideField('footer', this.value)" placeholder="e.g. Team 17034 · Infinity Net" class="input-glass h-8 px-2.5 text-[11px] font-mono-tech">
+                    </div>
+                </aside>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 9: REQUISITION SHEET & BUDGET LEDGER                        -->
+        <!-- =============================================================== -->
+        <section id="hub-view-requisitions" class="hidden space-y-4">
+            <!-- Header & Actions -->
+            <div class="liquid-glass p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                    <div class="font-mono-tech text-[11px] neon-text font-bold">// REQUISITION SHEET &amp; BUDGET LEDGER</div>
+                    <h2 class="text-lg sm:text-xl font-extrabold text-white">Parts Requests &amp; Approvals</h2>
+                    <p class="text-xs text-emerald-100/70">
+                        Draft &rarr; Requested &rarr; Approved &rarr; Received lifecycle with encrypted vendor links, receipts, and exact cost rollups.
+                    </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 flex-shrink-0">
+                    <button type="button" onclick="exportRequisitionsCsv()" class="btn-glass px-3 py-2 text-xs">Export CSV</button>
+                    <button type="button" onclick="loadRequisitions(true)" class="btn-glass px-3 py-2 text-xs">Refresh</button>
+                    <button type="button" onclick="openNewRequisitionForm()" class="btn-neon px-3.5 py-2 text-xs">+ New Request</button>
+                </div>
+            </div>
+
+            <!-- Live Spend Rollup Strip -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono-tech">
+                <div class="liquid-glass p-3.5">
+                    <div class="text-[10px] text-emerald-300/70 uppercase">Committed Spend</div>
+                    <div id="req-sum-committed" class="text-lg sm:text-xl font-extrabold text-white mt-0.5">$0.00</div>
+                </div>
+                <div class="liquid-glass p-3.5">
+                    <div class="text-[10px] text-amber-300/80 uppercase">Pending Approval</div>
+                    <div id="req-sum-requested" class="text-lg sm:text-xl font-extrabold text-amber-300 mt-0.5">$0.00</div>
+                </div>
+                <div class="liquid-glass p-3.5">
+                    <div class="text-[10px] text-emerald-300/80 uppercase">Approved</div>
+                    <div id="req-sum-approved" class="text-lg sm:text-xl font-extrabold neon-text mt-0.5">$0.00</div>
+                </div>
+                <div class="liquid-glass p-3.5">
+                    <div class="text-[10px] text-cyan-300/80 uppercase">Received</div>
+                    <div id="req-sum-received" class="text-lg sm:text-xl font-extrabold text-cyan-300 mt-0.5">$0.00</div>
+                </div>
+            </div>
+
+            <!-- Create / Edit Requisition Form (Collapsible) -->
+            <form id="requisition-form" onsubmit="saveRequisitionItem(event)" class="hidden liquid-glass p-4 sm:p-5 space-y-3">
+                <div class="flex items-center justify-between border-b border-emerald-500/20 pb-2.5">
+                    <h3 id="req-form-title" class="font-mono-tech text-xs sm:text-sm font-extrabold neon-text">// NEW PART REQUEST</h3>
+                    <button type="button" onclick="closeRequisitionForm()" class="btn-glass px-2.5 py-1 text-xs">Cancel</button>
+                </div>
+                <div id="req-form-error" class="hidden glass-well p-2.5 font-mono-tech text-xs text-rose-300 border-rose-500/40"></div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div class="sm:col-span-2">
+                        <label for="req-item-name" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">ITEM NAME *</label>
+                        <input type="text" id="req-item-name" maxlength="120" required placeholder="e.g. REV HD Hex Motor" class="input-glass h-9 px-3 text-xs font-bold">
+                    </div>
+                    <div>
+                        <label for="req-vendor" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">VENDOR</label>
+                        <input type="text" id="req-vendor" maxlength="80" placeholder="REV, goBILDA, AndyMark..." class="input-glass h-9 px-3 text-xs">
+                    </div>
+                    <div>
+                        <label for="req-sku" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">SKU / PART #</label>
+                        <input type="text" id="req-sku" maxlength="64" placeholder="REV-41-1291" class="input-glass h-9 px-3 text-xs font-mono-tech">
+                    </div>
+                    <div class="sm:col-span-2">
+                        <label for="req-vendor-url" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">VENDOR LINK (https://)</label>
+                        <input type="url" id="req-vendor-url" maxlength="1000" placeholder="https://www.revrobotics.com/..." class="input-glass h-9 px-3 text-xs font-mono-tech">
+                    </div>
+                    <div>
+                        <label for="req-subsystem" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">SUBSYSTEM</label>
+                        <select id="req-subsystem" class="input-glass h-9 px-2.5 text-xs font-mono-tech">
+                            <option value="GENERAL">GENERAL</option>
+                            <option value="DRIVETRAIN">DRIVETRAIN</option>
+                            <option value="INTAKE">INTAKE</option>
+                            <option value="OUTTAKE">OUTTAKE</option>
+                            <option value="AUTO">AUTO</option>
+                            <option value="ELECTRICAL">ELECTRICAL</option>
+                            <option value="TOOLS">TOOLS</option>
+                            <option value="OUTREACH">OUTREACH</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="req-status-select" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">STATUS</label>
+                        <select id="req-status-select" class="input-glass h-9 px-2.5 text-xs font-mono-tech">
+                            <option value="DRAFT">DRAFT</option>
+                            <option value="REQUESTED">REQUESTED</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="req-qty" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">QTY *</label>
+                        <input type="number" id="req-qty" min="1" max="10000" value="1" required oninput="updateReqPreviewTotal()" class="input-glass h-9 px-3 text-xs font-mono-tech">
+                    </div>
+                    <div>
+                        <label for="req-unit-price" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">UNIT PRICE ($)</label>
+                        <input type="number" id="req-unit-price" min="0" step="0.01" value="0.00" oninput="updateReqPreviewTotal()" class="input-glass h-9 px-3 text-xs font-mono-tech">
+                    </div>
+                    <div>
+                        <label for="req-shipping" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">SHIP / TAX ($)</label>
+                        <input type="number" id="req-shipping" min="0" step="0.01" value="0.00" oninput="updateReqPreviewTotal()" class="input-glass h-9 px-3 text-xs font-mono-tech">
+                    </div>
+                    <div>
+                        <label for="req-receipt" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">RECEIPT / PO #</label>
+                        <input type="text" id="req-receipt" maxlength="300" placeholder="Order # or receipt ref" class="input-glass h-9 px-3 text-xs font-mono-tech">
+                    </div>
+                    <div class="sm:col-span-2 lg:col-span-4">
+                        <label for="req-notes" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">JUSTIFICATION / NOTES</label>
+                        <input type="text" id="req-notes" maxlength="1000" placeholder="Why needed, competition deadline, or reviewer notes..." class="input-glass h-9 px-3 text-xs">
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div class="font-mono-tech text-xs text-emerald-200">Estimated Total: <strong id="req-preview-total" class="neon-text">$0.00</strong></div>
+                    <div class="flex gap-2">
+                        <button type="button" onclick="closeRequisitionForm()" class="btn-glass px-4 py-2 text-xs">Cancel</button>
+                        <button type="submit" id="btn-save-req" class="btn-neon px-5 py-2 text-xs">Save Request</button>
+                    </div>
+                </div>
+            </form>
+
+            <!-- Status Filter Pills & Ledger -->
+            <div class="liquid-glass p-4 space-y-3">
+                <div id="req-status-filters" class="flex flex-wrap gap-1.5 font-mono-tech text-[10px]">
+                    <button type="button" onclick="filterRequisitions('ALL')" data-req-st="ALL" class="btn-neon px-2.5 py-1">ALL</button>
+                    <button type="button" onclick="filterRequisitions('DRAFT')" data-req-st="DRAFT" class="btn-glass px-2.5 py-1">DRAFT</button>
+                    <button type="button" onclick="filterRequisitions('REQUESTED')" data-req-st="REQUESTED" class="btn-glass px-2.5 py-1">REQUESTED</button>
+                    <button type="button" onclick="filterRequisitions('APPROVED')" data-req-st="APPROVED" class="btn-glass px-2.5 py-1">APPROVED</button>
+                    <button type="button" onclick="filterRequisitions('RECEIVED')" data-req-st="RECEIVED" class="btn-glass px-2.5 py-1">RECEIVED</button>
+                    <button type="button" onclick="filterRequisitions('REJECTED')" data-req-st="REJECTED" class="btn-glass px-2.5 py-1">REJECTED</button>
+                </div>
+                <div class="overflow-x-auto scroll-glass">
+                    <table class="w-full text-left border-collapse text-xs">
+                        <thead>
+                            <tr class="border-b border-emerald-500/20 font-mono-tech text-[10px] text-emerald-300/80 uppercase">
+                                <th class="py-2 pr-3">Item / SKU</th>
+                                <th class="py-2 px-2">Subsystem</th>
+                                <th class="py-2 px-2">Qty</th>
+                                <th class="py-2 px-2">Total</th>
+                                <th class="py-2 px-2">Status</th>
+                                <th class="py-2 px-2">Requester</th>
+                                <th class="py-2 pl-2 text-right">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="req-table-body" class="divide-y divide-white/5">
+                            <tr><td colspan="7" class="py-6 text-center font-mono-tech text-xs text-emerald-300/60">Sign in to view team requisitions.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB: TEAMCODE (ENCRYPTED COLLABORATIVE CODE + VERSION HISTORY)  -->
+        <!-- =============================================================== -->
+        <section id="hub-view-teamcode" class="hidden space-y-4">
+            <div class="liquid-glass p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <div class="font-mono-tech text-[10px] text-emerald-300 uppercase">// ENCRYPTED COLLABORATIVE CODE VAULT</div>
+                    <h2 class="text-lg sm:text-xl font-extrabold text-white">TeamCode</h2>
+                    <p class="text-xs text-slate-300/80">Upload code encrypted with AES-256-GCM, collaborate together with live presence, and restore any prior version.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <label class="btn-glass px-3 py-2 text-xs cursor-pointer">
+                        Upload File
+                        <input type="file" id="teamcode-upload-input" class="hidden" accept=".java,.py,.js,.mjs,.ts,.html,.htm,.css,.json,.cpp,.cc,.h,.md,.txt" onchange="uploadTeamCodeFile(event)">
+                    </label>
+                    <button type="button" onclick="openNewTeamCodePrompt()" class="btn-neon px-3.5 py-2 text-xs">+ New File</button>
+                    <button type="button" onclick="loadTeamCodeFiles(true)" class="btn-glass px-3 py-2 text-xs">Refresh</button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <!-- File Explorer Sidebar -->
+                <aside class="lg:col-span-3 liquid-glass p-3.5 space-y-2.5">
+                    <div class="flex items-center justify-between border-b border-emerald-500/20 pb-2">
+                        <span class="font-mono-tech text-xs font-bold neon-text">FILES</span>
+                        <span id="teamcode-file-count" class="font-mono-tech text-[10px] text-slate-400">0 files</span>
+                    </div>
+                    <div id="teamcode-files-list" class="space-y-1.5 max-h-[460px] overflow-y-auto scroll-glass"></div>
+                </aside>
+
+                <!-- Editor & Collaboration Pane -->
+                <div class="lg:col-span-6 liquid-glass p-4 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                        <div class="min-w-0">
+                            <div id="teamcode-active-filename" class="font-mono-tech text-sm font-bold text-white truncate">Select or create a file</div>
+                            <div id="teamcode-active-meta" class="font-mono-tech text-[10px] text-emerald-300/75">AES-256-GCM encrypted at rest</div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <select id="teamcode-language-select" class="input-glass h-8 px-2 text-xs w-auto">
+                                <option value="java">Java</option>
+                                <option value="python">Python</option>
+                                <option value="js">JavaScript</option>
+                                <option value="ts">TypeScript</option>
+                                <option value="html">HTML</option>
+                                <option value="css">CSS</option>
+                                <option value="json">JSON</option>
+                                <option value="cpp">C++</option>
+                                <option value="md">Markdown</option>
+                                <option value="text">Text</option>
+                            </select>
+                            <button type="button" onclick="downloadActiveTeamCode()" class="btn-glass px-2.5 py-1.5 text-xs">Download</button>
+                            <button type="button" onclick="deleteActiveTeamCode()" id="teamcode-delete-btn" class="btn-glass px-2.5 py-1.5 text-xs text-rose-300 border-rose-500/40">Delete</button>
+                        </div>
+                    </div>
+
+                    <!-- Live Collaborators Strip -->
+                    <div id="teamcode-collab-bar" class="glass-well px-3 py-1.5 flex flex-wrap items-center gap-2 text-[11px] font-mono-tech text-emerald-200">
+                        <span class="collab-dot"></span>
+                        <span id="teamcode-collab-text">Open a file to start collaborating</span>
+                    </div>
+
+                    <!-- Conflict Banner -->
+                    <div id="teamcode-conflict-banner" class="hidden glass-well p-3 border-amber-400/50 text-xs text-amber-200 space-y-2">
+                        <div id="teamcode-conflict-msg" class="font-mono-tech"></div>
+                        <div class="flex gap-2">
+                            <button type="button" onclick="resolveTeamCodeConflict('reload')" class="btn-glass px-3 py-1 text-xs">Load Latest Version</button>
+                            <button type="button" onclick="resolveTeamCodeConflict('overwrite')" class="btn-neon px-3 py-1 text-xs">Save My Version Anyway</button>
+                        </div>
+                    </div>
+
+                    <textarea id="teamcode-editor" class="code-editor-area" spellcheck="false" placeholder="// Select or create a file to edit encrypted team code..."></textarea>
+
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <input type="text" id="teamcode-commit-note" maxlength="160" placeholder="Version note (e.g. Tuned PID kP for intake)..." class="input-glass h-10 px-3 text-xs flex-1">
+                        <button type="button" onclick="saveActiveTeamCode()" id="teamcode-save-btn" class="btn-neon px-5 h-10 text-xs flex-shrink-0">
+                            Save New Version
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Version History Sidebar -->
+                <aside class="lg:col-span-3 liquid-glass p-3.5 space-y-2.5">
+                    <div class="flex items-center justify-between border-b border-emerald-500/20 pb-2">
+                        <span class="font-mono-tech text-xs font-bold neon-text">VERSIONS</span>
+                        <span id="teamcode-version-count" class="font-mono-tech text-[10px] text-slate-400">0</span>
+                    </div>
+                    <div id="teamcode-versions-list" class="space-y-2 max-h-[460px] overflow-y-auto scroll-glass"></div>
+                </aside>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB: HTML WIDGETS (LOCALSTORAGE + TEAM SHARE + SANDBOXED IFRAME)-->
+        <!-- =============================================================== -->
+        <section id="hub-view-widgets" class="hidden space-y-4">
+            <div class="liquid-glass p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <div class="font-mono-tech text-[10px] text-violet-300 uppercase">// SANDBOXED MINI-APPS LIBRARY</div>
+                    <h2 class="text-lg sm:text-xl font-extrabold text-white">HTML Widgets</h2>
+                    <p class="text-xs text-slate-300/80">Build HTML/JS tools stored in your browser&apos;s local storage and share them safely with your team. Every widget runs inside an isolated sandboxed iframe.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" onclick="syncSharedTeamWidgets(true)" class="btn-glass px-3 py-2 text-xs">Sync Team Widgets</button>
+                    <button type="button" onclick="exportLocalWidgetsJson()" class="btn-glass px-3 py-2 text-xs">Export JSON</button>
+                    <label class="btn-glass px-3 py-2 text-xs cursor-pointer">
+                        Import JSON
+                        <input type="file" class="hidden" accept=".json,application/json" onchange="importLocalWidgetsJson(event)">
+                    </label>
+                    <button type="button" onclick="toggleWidgetBuilder(true)" class="btn-neon px-3.5 py-2 text-xs">+ Add Widget</button>
+                </div>
+            </div>
+
+            <!-- Widget Builder / Editor -->
+            <div id="widget-builder-card" class="hidden liquid-glass p-4 sm:p-5 space-y-3 border-violet-400/35">
+                <div class="flex items-center justify-between">
+                    <h3 class="font-mono-tech text-xs font-bold text-violet-300 uppercase">// CREATE OR SHARE HTML WIDGET</h3>
+                    <button type="button" onclick="toggleWidgetBuilder(false)" class="text-xs text-slate-400 hover:text-white">Close &times;</button>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                    <input type="text" id="widget-title-input" maxlength="80" placeholder="Widget Name (e.g. Pit Battery Tracker)" class="input-glass h-10 px-3 text-xs sm:col-span-5">
+                    <input type="text" id="widget-desc-input" maxlength="200" placeholder="Short description..." class="input-glass h-10 px-3 text-xs sm:col-span-4">
+                    <select id="widget-category-input" class="input-glass h-10 px-2.5 text-xs sm:col-span-2">
+                        <option value="TOOL">TOOL</option>
+                        <option value="TIMER">TIMER</option>
+                        <option value="SCORE">SCORE</option>
+                        <option value="CHECKLIST">CHECKLIST</option>
+                        <option value="CUSTOM">CUSTOM</option>
+                    </select>
+                    <input type="color" id="widget-accent-input" value="#10b981" class="input-glass h-10 p-1 sm:col-span-1" title="Accent color">
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span class="font-mono-tech text-slate-400">Starter Templates:</span>
+                    <button type="button" onclick="loadWidgetTemplate('timer')" class="btn-glass px-2.5 py-1 text-[11px]">Match Timer</button>
+                    <button type="button" onclick="loadWidgetTemplate('counter')" class="btn-glass px-2.5 py-1 text-[11px]">Score Counter</button>
+                    <button type="button" onclick="loadWidgetTemplate('checklist')" class="btn-glass px-2.5 py-1 text-[11px]">Pre-Match Checklist</button>
+                </div>
+                <textarea id="widget-html-input" class="code-editor-area min-h-[220px]" spellcheck="false" placeholder="<!DOCTYPE html><html><body style='background:#0b1110;color:#fff;font-family:sans-serif'>...</body></html>"></textarea>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <label class="inline-flex items-center gap-2 text-xs text-slate-200">
+                        <input type="checkbox" id="widget-share-team-toggle" checked class="accent-emerald-400">
+                        Share encrypted copy with my whole team
+                    </label>
+                    <button type="button" onclick="saveHtmlWidget()" class="btn-neon px-5 py-2 text-xs">Save Widget</button>
+                </div>
+            </div>
+
+            <div id="widgets-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB: ADMIN SETTINGS, GROQ KEY, CUSTOMIZATION, EXPORT & DELETE   -->
+        <!-- =============================================================== -->
+        <section id="hub-view-settings" class="hidden space-y-5">
+            <div class="liquid-glass p-4 sm:p-5">
+                <div class="font-mono-tech text-[10px] text-amber-300 uppercase">// WORKSPACE ADMIN &amp; CUSTOMIZATION</div>
+                <h2 class="text-lg sm:text-xl font-extrabold text-white">Team Settings &amp; AI Key</h2>
+                <p class="text-xs text-slate-300/80">Manage your team&apos;s encrypted Groq API key, customize Infinity Net&apos;s look, and handle admin-only data export or deletion.</p>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+                <!-- Team Groq API Key (Admin-only upload) -->
+                <div class="liquid-glass p-5 space-y-3.5">
+                    <div class="flex items-center justify-between">
+                        <h3 class="font-mono-tech text-xs font-bold neon-text uppercase">// TEAM GROQ API KEY (ENCRYPTED)</h3>
+                        <span id="settings-groq-badge" class="glass-well px-2.5 py-0.5 font-mono-tech text-[10px] text-amber-300">CHECKING...</span>
+                    </div>
+                    <p id="settings-groq-desc" class="text-xs text-slate-300/80 leading-relaxed">
+                        Team ADMINs can upload a Groq API key (`gsk_...`). It is AES-256-GCM encrypted in D1, tied exclusively to your team, and never sent back to any browser.
+                    </p>
+                    <div id="settings-groq-hint-row" class="hidden glass-well px-3 py-2 font-mono-tech text-xs text-emerald-200 flex items-center justify-between gap-2">
+                        <span id="settings-groq-hint-text">Key: gsk_...****</span>
+                        <span id="settings-groq-source-text" class="text-[10px] text-emerald-300/80 uppercase">TEAM</span>
+                    </div>
+
+                    <form id="settings-groq-form" onsubmit="saveTeamGroqKey(event)" class="space-y-3">
+                        <div>
+                            <label for="settings-groq-key-input" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">GROQ API KEY</label>
+                            <input type="password" id="settings-groq-key-input" autocomplete="off" placeholder="gsk_xxxxxxxxxxxxxxxxxxxxxxxx" class="input-glass h-10 px-3 text-xs font-mono-tech">
+                        </div>
+                        <div>
+                            <label for="settings-groq-model-select" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">DEFAULT TEAM MODEL</label>
+                            <select id="settings-groq-model-select" class="input-glass h-10 px-3 text-xs">
+                                <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (Recommended)</option>
+                                <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Fast)</option>
+                                <option value="qwen/qwen3.6-27b">qwen/qwen3.6-27b (Tool-calling)</option>
+                            </select>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            <button type="submit" id="settings-groq-save-btn" class="btn-neon px-4 py-2 text-xs">Encrypt &amp; Save Key</button>
+                            <button type="button" onclick="deleteTeamGroqKey()" id="settings-groq-delete-btn" class="btn-glass px-3.5 py-2 text-xs text-rose-300 border-rose-500/40">Remove Key</button>
+                            <button type="button" onclick="switchHubTab('agent')" class="btn-glass px-3.5 py-2 text-xs">Open AI Agent &rarr;</button>
+                        </div>
+                    </form>
+                    <p id="settings-admin-only-note" class="hidden text-[11px] font-mono-tech text-amber-300/85">
+                        Only a team ADMIN can upload or remove the team Groq API key.
+                    </p>
+                </div>
+
+                <!-- Workspace Customization (All Members, localStorage) -->
+                <div class="liquid-glass p-5 space-y-3.5">
+                    <div class="flex items-center justify-between">
+                        <h3 class="font-mono-tech text-xs font-bold neon-text uppercase">// WORKSPACE THEME &amp; CUSTOMIZATION</h3>
+                        <button type="button" onclick="resetUiPrefs()" class="text-[11px] font-mono-tech text-slate-400 hover:text-white underline">Reset</button>
+                    </div>
+                    <div>
+                        <div class="font-mono-tech text-[10px] text-emerald-300 mb-1.5">ACCENT COLOR</div>
+                        <div class="flex flex-wrap gap-1.5">
+                            <button type="button" onclick="setUiAccent('emerald')" class="btn-glass px-2.5 py-1 text-xs">Emerald</button>
+                            <button type="button" onclick="setUiAccent('cyan')" class="btn-glass px-2.5 py-1 text-xs">Cyan</button>
+                            <button type="button" onclick="setUiAccent('indigo')" class="btn-glass px-2.5 py-1 text-xs">Indigo</button>
+                            <button type="button" onclick="setUiAccent('violet')" class="btn-glass px-2.5 py-1 text-xs">Violet</button>
+                            <button type="button" onclick="setUiAccent('amber')" class="btn-glass px-2.5 py-1 text-xs">Amber</button>
+                            <button type="button" onclick="setUiAccent('rose')" class="btn-glass px-2.5 py-1 text-xs">Rose</button>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="font-mono-tech text-[10px] text-emerald-300 mb-1.5">SURFACE STYLE</div>
+                        <div class="flex flex-wrap gap-1.5">
+                            <button type="button" onclick="setUiPref('surface', 'glass')" class="btn-glass px-2.5 py-1 text-xs">Liquid Glass</button>
+                            <button type="button" onclick="setUiPref('surface', 'midnight')" class="btn-glass px-2.5 py-1 text-xs">OLED Midnight</button>
+                            <button type="button" onclick="setUiPref('surface', 'solid')" class="btn-glass px-2.5 py-1 text-xs">Matte Dark</button>
+                            <button type="button" onclick="setUiPref('surface', 'slate')" class="btn-glass px-2.5 py-1 text-xs">Soft Slate</button>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                            <div class="font-mono-tech text-[10px] text-emerald-300 mb-1.5">CORNERS</div>
+                            <div class="flex gap-1">
+                                <button type="button" onclick="setUiPref('radius', 'sharp')" class="btn-glass px-2 py-1 text-[11px]">Sharp</button>
+                                <button type="button" onclick="setUiPref('radius', 'rounded')" class="btn-glass px-2 py-1 text-[11px]">Soft</button>
+                                <button type="button" onclick="setUiPref('radius', 'pill')" class="btn-glass px-2 py-1 text-[11px]">Pill</button>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="font-mono-tech text-[10px] text-emerald-300 mb-1.5">TEXT SIZE</div>
+                            <div class="flex gap-1">
+                                <button type="button" onclick="setUiPref('fontScale', 'sm')" class="btn-glass px-2 py-1 text-[11px]">S</button>
+                                <button type="button" onclick="setUiPref('fontScale', 'md')" class="btn-glass px-2 py-1 text-[11px]">M</button>
+                                <button type="button" onclick="setUiPref('fontScale', 'lg')" class="btn-glass px-2 py-1 text-[11px]">L</button>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="font-mono-tech text-[10px] text-emerald-300 mb-1.5">EFFECTS</div>
+                            <div class="flex gap-1">
+                                <button type="button" onclick="setUiPref('glow', 'on')" class="btn-glass px-2 py-1 text-[11px]">Glow</button>
+                                <button type="button" onclick="setUiPref('glow', 'off')" class="btn-glass px-2 py-1 text-[11px]">Flat</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="font-mono-tech text-[10px] text-emerald-300 mb-1.5">LAYOUT DENSITY</div>
+                        <div class="flex gap-2">
+                            <button type="button" onclick="setUiDensity('comfortable')" class="btn-glass px-3 py-1 text-xs">Comfortable</button>
+                            <button type="button" onclick="setUiDensity('compact')" class="btn-glass px-3 py-1 text-xs">Compact</button>
+                        </div>
+                    </div>
+                    <div>
+                        <label for="settings-tagline-input" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">CUSTOM DASHBOARD TAGLINE (LOCALSTORAGE)</label>
+                        <div class="flex gap-2">
+                            <input type="text" id="settings-tagline-input" maxlength="100" placeholder="Your Team management tool — where should we build today?" class="input-glass h-9 px-3 text-xs flex-1">
+                            <button type="button" onclick="saveCustomTagline()" class="btn-glass px-3.5 h-9 text-xs">Apply</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Data Export & Deletion (Admin Only) -->
+            <div class="liquid-glass p-5 space-y-4 border-rose-500/25">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h3 class="font-mono-tech text-xs font-bold text-rose-300 uppercase">// DATA EXPORT &amp; DELETION (ADMIN ONLY)</h3>
+                        <p class="text-xs text-slate-300/80">Export a decrypted JSON archive of your team&apos;s workspace data (secrets &amp; password hashes excluded), or permanently delete selected team records.</p>
+                    </div>
+                    <button type="button" onclick="exportTeamDataArchive()" id="settings-export-btn" class="btn-neon px-4 py-2 text-xs">
+                        Export All Team Data (JSON)
+                    </button>
+                </div>
+
+                <div id="settings-data-counts" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono-tech"></div>
+
+                <div id="settings-delete-panel" class="glass-well p-4 border-rose-500/35 space-y-3">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <select id="settings-delete-scope" class="input-glass h-10 px-3 text-xs">
+                            <option value="scouting_logs">Delete Scouting Logs only</option>
+                            <option value="notebook_entries">Delete Notebooks only</option>
+                            <option value="portfolios">Delete Portfolios only</option>
+                            <option value="requisitions">Delete Requisitions only</option>
+                            <option value="team_code_files">Delete TeamCode &amp; Versions only</option>
+                            <option value="agent_tasks">Delete AI Agent History only</option>
+                            <option value="team_widgets">Delete Shared HTML Widgets only</option>
+                            <option value="messages">Delete Chat Messages &amp; Channels</option>
+                            <option value="all_data">DELETE ALL TEAM MODULE DATA</option>
+                        </select>
+                        <input type="text" id="settings-delete-confirm" placeholder="Type DELETE 17034 to confirm" class="input-glass h-10 px-3 text-xs font-mono-tech">
+                    </div>
+                    <button type="button" onclick="deleteTeamData()" id="settings-delete-btn" class="btn-glass px-4 py-2 text-xs text-rose-300 border-rose-500/50 hover:bg-rose-500/20">
+                        Permanently Delete Selected Data
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB: SHARED TEAM CALENDAR (EDITABLE BY ANY TEAM MEMBER)         -->
+        <!-- =============================================================== -->
+        <section id="hub-view-calendar" class="hidden space-y-4">
+            <div class="liquid-glass p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <div class="font-mono-tech text-[10px] text-emerald-300 uppercase">// ENCRYPTED SHARED SCHEDULE</div>
+                    <h2 class="text-lg sm:text-xl font-extrabold text-white">Team Calendar</h2>
+                    <p class="text-xs text-slate-300/80">Anyone in the team can add, edit, or remove events. All titles, locations, and notes are encrypted with AES-256-GCM in D1.</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button type="button" onclick="shiftCalendarMonth(-1)" class="btn-glass px-3 py-1.5 text-xs">&larr;</button>
+                    <span id="cal-month-label" class="font-mono-tech text-xs sm:text-sm font-bold text-white min-w-[130px] text-center">Month</span>
+                    <button type="button" onclick="shiftCalendarMonth(1)" class="btn-glass px-3 py-1.5 text-xs">&rarr;</button>
+                    <button type="button" onclick="openCalendarEditor()" class="btn-neon px-3.5 py-1.5 text-xs">+ Add Event</button>
+                </div>
+            </div>
+
+            <!-- Add/Edit Event Drawer -->
+            <form id="cal-editor-form" onsubmit="saveCalendarEvent(event)" class="hidden liquid-glass p-4 sm:p-5 space-y-3 border-emerald-400/35">
+                <input type="hidden" id="cal-event-id" value="">
+                <div class="flex items-center justify-between">
+                    <h3 id="cal-editor-heading" class="font-mono-tech text-xs font-bold neon-text uppercase">// NEW TEAM EVENT</h3>
+                    <button type="button" onclick="closeCalendarEditor()" class="text-xs text-slate-400 hover:text-white">Close &times;</button>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                    <input type="text" id="cal-title-input" maxlength="120" required placeholder="Event title (e.g. Build Night, Regional Quals)" class="input-glass h-10 px-3 text-xs sm:col-span-5">
+                    <input type="date" id="cal-date-input" required class="input-glass h-10 px-3 text-xs sm:col-span-3">
+                    <input type="time" id="cal-start-input" class="input-glass h-10 px-2.5 text-xs sm:col-span-2" title="Start time">
+                    <input type="time" id="cal-end-input" class="input-glass h-10 px-2.5 text-xs sm:col-span-2" title="End time">
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                    <select id="cal-category-input" class="input-glass h-10 px-3 text-xs sm:col-span-3">
+                        <option value="BUILD">BUILD</option>
+                        <option value="COMPETITION">COMPETITION</option>
+                        <option value="OUTREACH">OUTREACH</option>
+                        <option value="DEADLINE">DEADLINE</option>
+                        <option value="MEETING">MEETING</option>
+                        <option value="OTHER">OTHER</option>
+                    </select>
+                    <input type="text" id="cal-location-input" maxlength="120" placeholder="Location (optional)" class="input-glass h-10 px-3 text-xs sm:col-span-4">
+                    <input type="text" id="cal-notes-input" maxlength="1000" placeholder="Notes / what to bring (optional)" class="input-glass h-10 px-3 text-xs sm:col-span-5">
+                </div>
+                <div class="flex justify-end gap-2">
+                    <button type="button" id="cal-delete-btn" onclick="deleteCalendarEvent()" class="hidden btn-glass px-3.5 py-2 text-xs text-rose-300 border-rose-500/40">Delete</button>
+                    <button type="submit" class="btn-neon px-5 py-2 text-xs">Save Event</button>
+                </div>
+            </form>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <div class="lg:col-span-8 liquid-glass p-3.5 space-y-2">
+                    <div class="cal-grid font-mono-tech text-[10px] text-slate-400 text-center pb-1">
+                        <div>SUN</div><div>MON</div><div>TUE</div><div>WED</div><div>THU</div><div>FRI</div><div>SAT</div>
+                    </div>
+                    <div id="cal-month-grid" class="cal-grid"></div>
+                </div>
+                <aside class="lg:col-span-4 liquid-glass p-4 space-y-3">
+                    <div class="font-mono-tech text-xs font-bold neon-text border-b border-emerald-500/20 pb-2">UPCOMING EVENTS</div>
+                    <div id="cal-upcoming-list" class="space-y-2 max-h-[420px] overflow-y-auto scroll-glass"></div>
+                </aside>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB: APP STORE (PUBLISH HTML TOOLS, ADMIN INSTALL TO DASHBOARD) -->
+        <!-- =============================================================== -->
+        <section id="hub-view-appstore" class="hidden space-y-4">
+            <div class="glass-well p-3.5 sm:p-4 border-amber-400/50 bg-amber-500/10 text-amber-100 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2" role="alert">
+                <div>
+                    <strong class="font-mono-tech text-amber-300 uppercase">App Store Disclaimer:</strong>
+                    Apps published here are created by users and <strong>could be harmful, broken, or untrusted — use wisely</strong>. They run inside isolated sandboxed iframes without access to your session tokens, but you should never enter passwords or API keys into third-party tools.
+                </div>
+                <a href="/terms.html" target="_blank" rel="noopener noreferrer" class="underline text-amber-300 font-mono-tech text-[11px] flex-shrink-0">Read Terms</a>
+            </div>
+            <div class="liquid-glass p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <div class="font-mono-tech text-[10px] text-violet-300 uppercase">// COMMUNITY HTML TOOL MARKETPLACE</div>
+                    <h2 class="text-lg sm:text-xl font-extrabold text-white">App Store</h2>
+                    <p class="text-xs text-slate-300/80">Teams publish encrypted sandboxed HTML tools here. Team ADMINs can install any tool directly onto their team&apos;s Dashboard.</p>
+                </div>
+                <div class="flex gap-2">
+                    <button type="button" onclick="loadAppStoreListings(true)" class="btn-glass px-3 py-2 text-xs">Refresh</button>
+                    <button type="button" onclick="toggleAppStorePublisher(true)" class="btn-neon px-3.5 py-2 text-xs">+ Publish HTML Tool</button>
+                </div>
+            </div>
+
+            <!-- Publish Form -->
+            <form id="appstore-publish-form" onsubmit="publishToAppStore(event)" class="hidden liquid-glass p-4 sm:p-5 space-y-3 border-violet-400/35">
+                <div class="flex items-center justify-between">
+                    <h3 class="font-mono-tech text-xs font-bold text-violet-300 uppercase">// PUBLISH TOOL TO APP STORE</h3>
+                    <button type="button" onclick="toggleAppStorePublisher(false)" class="text-xs text-slate-400 hover:text-white">Close &times;</button>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                    <input type="text" id="store-title-input" maxlength="80" required placeholder="Tool Name (e.g. FTC Cycle Timer)" class="input-glass h-10 px-3 text-xs sm:col-span-5">
+                    <input type="text" id="store-desc-input" maxlength="200" placeholder="What does this tool do?" class="input-glass h-10 px-3 text-xs sm:col-span-4">
+                    <select id="store-category-input" class="input-glass h-10 px-2.5 text-xs sm:col-span-2">
+                        <option value="TOOL">TOOL</option>
+                        <option value="FRC">FRC</option>
+                        <option value="FTC">FTC</option>
+                        <option value="TIMER">TIMER</option>
+                        <option value="SCORE">SCORE</option>
+                        <option value="CHECKLIST">CHECKLIST</option>
+                        <option value="CUSTOM">CUSTOM</option>
+                    </select>
+                    <input type="color" id="store-accent-input" value="#22d3ee" class="input-glass h-10 p-1 sm:col-span-1">
+                </div>
+                <textarea id="store-html-input" required class="code-editor-area min-h-[200px]" spellcheck="false" placeholder="<!DOCTYPE html><html><body style='background:#0b1110;color:#fff;font-family:sans-serif;padding:16px'>...</body></html>"></textarea>
+                <div class="flex justify-end">
+                    <button type="submit" class="btn-neon px-5 py-2 text-xs">Encrypt &amp; Publish</button>
+                </div>
+            </form>
+
+            <div id="appstore-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 10: AI AGENT (GROQ AGENTIC TASKS GROUNDWORK)                -->
+        <!-- =============================================================== -->
+        <section id="hub-view-agent" class="hidden space-y-4">
+            <div class="liquid-glass p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="font-mono-tech text-[11px] neon-text font-bold">// GROQ AGENTIC ASSISTANT</span>
+                        <span id="agent-status-badge" class="px-2 py-0.5 rounded-full border border-amber-400/40 bg-amber-500/15 font-mono-tech text-[10px] text-amber-300">Checking status...</span>
+                    </div>
+                    <h2 class="text-lg sm:text-xl font-extrabold text-white mt-0.5">FTC Engineering Task Runner</h2>
+                    <p class="text-xs text-emerald-100/70">
+                        Server-side Groq integration groundwork with encrypted task logs in D1. Keep <span class="font-mono-tech text-emerald-200">GROQ_API_KEY</span> as a Cloudflare Pages Secret (never exposed in the browser).
+                    </p>
+                </div>
+                <button type="button" onclick="loadAgentStatus(true)" class="btn-glass px-3 py-2 text-xs flex-shrink-0">Refresh Status</button>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <form onsubmit="runAgentTask(event)" class="lg:col-span-5 liquid-glass p-4 space-y-3">
+                    <div id="agent-form-error" class="hidden glass-well p-2.5 font-mono-tech text-xs text-rose-300 border-rose-500/40"></div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                            <label for="agent-task-type" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">TASK PRESET</label>
+                            <select id="agent-task-type" class="input-glass h-9 px-2.5 text-xs font-mono-tech">
+                                <option value="manage_action">Manage Workspace (Create Req / Doc / Slide / Code)</option>
+                                <option value="notebook_summary">Notebook Summary</option>
+                                <option value="portfolio_outline">Portfolio Outline</option>
+                                <option value="scouting_brief">Scouting Brief</option>
+                                <option value="requisition_audit">Requisition Audit</option>
+                                <option value="custom">Custom Task</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="agent-model-select" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">GROQ MODEL</label>
+                            <select id="agent-model-select" class="input-glass h-9 px-2.5 text-xs font-mono-tech">
+                                <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
+                                <option value="openai/gpt-oss-20b">openai/gpt-oss-20b</option>
+                                <option value="qwen/qwen3.6-27b">qwen/qwen3.6-27b</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div>
+                        <label for="agent-prompt-input" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">TASK INPUT / CONTEXT</label>
+                        <textarea id="agent-prompt-input" rows="6" maxlength="4000" required placeholder="Paste notebook notes, scouting observations, or describe the engineering task..." class="input-glass p-3 text-xs font-mono-tech"></textarea>
+                    </div>
+                    <button type="submit" id="btn-run-agent" class="btn-neon w-full py-2.5 text-xs sm:text-sm">Run Agent Task</button>
+                </form>
+
+                <div class="lg:col-span-7 liquid-glass p-4 space-y-3">
+                    <div class="font-mono-tech text-[11px] neon-text font-bold border-b border-emerald-500/20 pb-2">// ENCRYPTED TASK HISTORY</div>
+                    <div id="agent-tasks-list" class="space-y-2.5 max-h-[60vh] overflow-y-auto scroll-glass pr-1">
+                        <div class="glass-well p-4 text-center font-mono-tech text-xs text-emerald-300/60">Sign in to view Groq agent status and task logs.</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- Fullscreen Portfolio Slideshow Presenter Overlay -->
+    <div id="portfolio-presenter-modal" class="hidden fixed inset-0 z-50 bg-black flex flex-col">
+        <div class="flex-1 flex items-center justify-center p-3 sm:p-8" onclick="stepPresenterSlide(1)">
+            <div id="portfolio-presenter-stage" class="w-full max-w-6xl aspect-video rounded-xl overflow-hidden shadow-2xl border border-white/15 flex flex-col justify-center p-8 sm:p-16"></div>
+        </div>
+        <div class="px-4 py-2.5 bg-black/90 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 font-mono-tech text-xs text-emerald-200">
+            <div class="flex items-center gap-2">
+                <button type="button" onclick="stepPresenterSlide(-1)" class="btn-glass px-3 py-1.5 text-xs">&larr; Prev</button>
+                <span id="portfolio-presenter-counter">1 / 1</span>
+                <button type="button" onclick="stepPresenterSlide(1)" class="btn-glass px-3 py-1.5 text-xs">Next &rarr;</button>
+                <span id="portfolio-presenter-timer" class="px-2 py-1 rounded bg-white/5 border border-white/10 text-[11px] text-emerald-300">00:00</span>
+            </div>
+            <div id="portfolio-presenter-notes" class="hidden md:block text-[11px] text-emerald-300/70 truncate max-w-lg"></div>
+            <div class="flex items-center gap-1.5">
+                <button type="button" onclick="togglePresenterFullscreen()" class="btn-glass px-3 py-1.5 text-xs">Fullscreen</button>
+                <button type="button" onclick="closePortfolioPresenter()" class="btn-glass px-3 py-1.5 text-xs">Exit (Esc)</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- FULL-SCREEN INFINITY NET SIGN-IN & SIGN-UP EXPERIENCE               -->
+    <!-- =================================================================== -->
+    <div id="onboarding-modal" class="hidden fixed inset-0 z-50 auth-fullscreen-backdrop">
+        <div class="auth-grid-overlay min-h-[100dvh] w-full flex items-center justify-center p-4 sm:p-8 lg:p-12">
+            <div class="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+                <!-- Left Hero Pitch -->
+                <div class="lg:col-span-6 space-y-5 text-center lg:text-left">
+                    <div class="inline-flex items-center gap-2 glass-well px-3.5 py-1.5 rounded-full font-mono-tech text-[11px] text-emerald-300">
+                        <span class="status-dot"></span> END-TO-END ENCRYPTED WORKSPACE
+                    </div>
+                    <div class="space-y-2">
+                        <h1 class="text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-none auth-gradient-text">
+                            Infinity Net
+                        </h1>
+                        <p class="text-xl sm:text-2xl font-semibold text-white/95 tracking-tight">
+                            Your Team management tool
+                        </p>
+                    </div>
+                    <p class="text-sm sm:text-base text-slate-300/85 max-w-lg mx-auto lg:mx-0 leading-relaxed">
+                        One secure hub for collaborative encrypted TeamCode, Discord-style channels, notebooks, slide portfolios, requisitions, HTML widgets, and team-owned Groq AI agents.
+                    </p>
+                    <div class="flex flex-wrap justify-center lg:justify-start gap-2 pt-1">
+                        <span class="auth-feature-pill"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> AES-256-GCM Encrypted</span>
+                        <span class="auth-feature-pill">&#60;/&#62; TeamCode + Versions</span>
+                        <span class="auth-feature-pill"><svg class="w-4 h-4 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg> Team Groq AI Agent</span>
+                        <span class="auth-feature-pill"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> Discord-style Chat</span>
+                        <span class="auth-feature-pill"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.9 4.9l2.1 2.1m10 10l2.1 2.1M2 12h3m14 0h3M4.9 19.1l2.1-2.1m10-10l2.1-2.1"/></svg> Sandboxed HTML Widgets</span>
+                    </div>
+                </div>
+
+                <!-- Right Stylized Auth Card -->
+                <div class="lg:col-span-6 flex justify-center lg:justify-end">
+                    <div class="liquid-glass max-w-md w-full p-6 sm:p-8 space-y-4 border-emerald-400/25 shadow-2xl">
+                        <div class="space-y-1">
+                            <div class="font-mono-tech text-[11px] font-bold neon-text uppercase">// 2FA TEAM ACCESS</div>
+                            <h2 id="auth-modal-title" class="text-xl sm:text-2xl font-extrabold text-white">Operator Sign In (Step 1 of 2)</h2>
+                            <p id="auth-modal-subtitle" class="text-xs text-emerald-100/75 leading-relaxed">
+                                Enter your Group Code, Username, and Primary Password. Step 2 verifies your 2FA Security Password.
+                            </p>
+                        </div>
+
+                        <div id="auth-mode-tabs" class="grid grid-cols-2 gap-2 font-mono-tech text-xs">
+                            <button type="button" id="auth-mode-login" onclick="setAuthModalMode('login')" class="btn-neon py-2.5">
+                                Sign In (2FA)
+                            </button>
+                            <button type="button" id="auth-mode-register" onclick="setAuthModalMode('register')" class="btn-glass py-2.5">
+                                Create Account
+                            </button>
+                        </div>
+
+                        <div id="onboarding-error" class="hidden glass-well p-3 font-mono-tech text-xs text-rose-300 border-rose-500/40"></div>
+
+                        <!-- Form 1: Step 1 Login OR Full Registration -->
+                        <form id="auth-step1-form" onsubmit="submitOperatorAuthStep1(event)" class="space-y-3">
+                            <div>
+                                <label for="onboarding-group-input" class="block font-mono-tech text-[11px] text-emerald-300 mb-1">
+                                    GROUP / TEAM CODE (e.g. 17034)
+                                </label>
+                                <input type="text" id="onboarding-group-input" minlength="2" maxlength="20" pattern="[A-Za-z0-9_-]{2,20}" required value="17034" placeholder="17034" class="input-glass h-11 px-3.5 text-sm font-bold uppercase">
+                            </div>
+                            <div>
+                                <label for="onboarding-username-input" class="block font-mono-tech text-[11px] text-emerald-300 mb-1">
+                                    OPERATOR USERNAME (3–24 chars)
+                                </label>
+                                <input type="text" id="onboarding-username-input" minlength="3" maxlength="24" pattern="[A-Za-z0-9_-]{3,24}" required autocomplete="username" placeholder="e.g. carver_driver1" class="input-glass h-11 px-3.5 text-sm font-bold">
+                            </div>
+                            <div>
+                                <label for="onboarding-password-input" class="block font-mono-tech text-[11px] text-emerald-300 mb-1">
+                                    PRIMARY PASSWORD (min 8 chars for new accounts)
+                                </label>
+                                <input type="password" id="onboarding-password-input" minlength="4" maxlength="128" required autocomplete="current-password" placeholder="Enter primary password" class="input-glass h-11 px-3.5 text-sm font-bold">
+                            </div>
+                            <div id="register-second-password-wrap" class="hidden space-y-3">
+                                <div>
+                                    <label for="onboarding-register-second-password" class="block font-mono-tech text-[11px] text-emerald-300 mb-1">
+                                        2FA SECOND SECURITY PASSWORD (min 8 chars, must differ)
+                                    </label>
+                                    <input type="password" id="onboarding-register-second-password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Enter 2FA secondary security password" class="input-glass h-11 px-3.5 text-sm font-bold">
+                                </div>
+                                <div>
+                                    <label for="onboarding-group-code-input" class="block font-mono-tech text-[11px] text-amber-300 mb-1">
+                                        GROUP JOIN CODE (encrypted; 4–40 chars)
+                                    </label>
+                                    <input type="password" id="onboarding-group-code-input" minlength="4" maxlength="40" autocomplete="off" placeholder="New group? Set join code. Joining? Enter it." class="input-glass h-11 px-3.5 text-sm font-bold">
+                                    <p class="text-[10px] text-slate-400 mt-1">First person to claim a group name becomes <span class="text-amber-300 font-bold">ADMIN</span> and sets this encrypted join code.</p>
+                                </div>
+                            </div>
+                            <button type="submit" id="btn-complete-onboarding" class="btn-neon w-full py-3.5 text-xs sm:text-sm font-bold">
+                                Continue to 2FA Verification &rarr;
+                            </button>
+                        </form>
+
+                        <!-- Form 2: Step 2 of 2FA Login -->
+                        <form id="auth-step2-form" onsubmit="submitOperatorAuthStep2(event)" class="hidden space-y-4">
+                            <div class="glass-well p-3 font-mono-tech text-xs text-emerald-200 space-y-1">
+                                <div class="text-emerald-400 font-bold">STEP 1 VERIFIED</div>
+                                <div id="auth-2fa-identity-banner">Group 17034 // @operator</div>
+                            </div>
+                            <div>
+                                <label for="onboarding-2fa-password-input" id="onboarding-2fa-label" class="block font-mono-tech text-xs text-emerald-300 mb-1.5">
+                                    2FA SECOND SECURITY PASSWORD
+                                </label>
+                                <input type="password" id="onboarding-2fa-password-input" minlength="4" maxlength="128" required autocomplete="off" placeholder="Enter your 2FA security password" class="input-glass h-11 px-3.5 text-sm font-bold">
+                            </div>
+                            <div class="flex gap-2">
+                                <button type="button" onclick="cancel2FAStep()" class="btn-glass px-4 py-3 text-xs">
+                                    &larr; Back
+                                </button>
+                                <button type="submit" id="btn-verify-2fa" class="btn-neon flex-1 py-3 text-xs sm:text-sm font-bold">
+                                    Verify 2FA &amp; Enter Infinity Net &rarr;
+                                </button>
+                            </div>
+                        </form>
+
+                        <div class="pt-2 border-t border-white/10 flex flex-wrap items-center justify-center gap-3 text-[11px] font-mono-tech text-slate-400">
+                            <a href="/" class="hover:text-emerald-300 underline">&larr; Home</a>
+                            <span>&middot;</span>
+                            <a href="/privacy.html" class="hover:text-emerald-300 underline">Privacy Policy</a>
+                            <span>&middot;</span>
+                            <a href="/terms.html" class="hover:text-emerald-300 underline">Terms of Service</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Floating Toast Notifications -->
+    <div id="hub-toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+    <!-- Robotics Hub Client Logic -->
+    <script src="/robotics/app.js?v=20261219l"></script>
+</body>
+</html>

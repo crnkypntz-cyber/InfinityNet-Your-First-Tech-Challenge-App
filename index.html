@@ -1,0 +1,1005 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="description" content="Open-source FIRST Tech Challenge team organization platform for offline-first match scouting, scoped team messaging, engineering notebooks, and parts requisitions.">
+    <meta name="theme-color" content="#060908">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>Infinity Net | Open-Source Team Organization Platform</title>
+    <link rel="icon" type="image/png" href="/favicon.png">
+    <link rel="apple-touch-icon" href="/favicon.png">
+    <link rel="stylesheet" href="/styles.css?v=20261219k">
+</head>
+<body class="app-body hacker-glass-body site-shell">
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+
+    <header class="site-header liquid-glass-header">
+        <div class="container header-inner">
+            <a href="/" class="brand" aria-label="Infinity Net home">
+                <span class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 2.5 20 7v10l-8 4.5L4 17V7z"/>
+                        <circle cx="12" cy="12" r="3"/>
+                    </svg>
+                </span>
+                <span class="brand-text">
+                    <span class="brand-title">Infinity Net</span>
+                    <span class="brand-subtitle">FTC Ops &middot; Team 17034</span>
+                </span>
+            </a>
+
+            <nav class="site-nav" aria-label="Primary navigation">
+                <div class="nav-links">
+                    <a href="#modules-section" class="nav-link">Modules</a>
+                    <a href="#workflow-section" class="nav-link">How It Works</a>
+                    <a href="#roles-section" class="nav-link">Permissions</a>
+                    <a href="#roadmap-section" class="nav-link">Roadmap</a>
+                    <a href="#faq-section" class="nav-link">FAQ</a>
+                </div>
+                <span class="nav-divider" aria-hidden="true"></span>
+                <a href="/robotics/" class="btn-primary btn-sm">
+                    <span>Open Hub</span>
+                    <svg class="icon-arrow" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 12h14"/>
+                        <path d="m13 6 6 6-6 6"/>
+                    </svg>
+                </a>
+            </nav>
+        </div>
+    </header>
+
+    <main id="main-content" class="container site-main">
+        <!-- Hero -->
+        <section class="surface-card studio-panel hero-panel hero-enter delay-1" aria-labelledby="hero-heading">
+            <div class="hero-grid">
+                <div class="hero-copy">
+                    <div class="status-pill">
+                        <span class="live-indicator" aria-hidden="true"></span>
+                        <span>Open-Source FTC Software &middot; Originated by Team 17034</span>
+                    </div>
+
+                    <h1 id="hero-heading" class="hero-title">
+                        <span class="text-accent">Infinity Net</span> &mdash; Your Team management tool.
+                    </h1>
+
+                    <p class="hero-lead">
+                        One encrypted workspace for collaborative TeamCode with version history, team-owned Groq AI agents with <span class="path-token">@groq</span> chat, Discord-style channels, notebooks, slide portfolios, requisitions, sandboxed HTML widgets, and match scouting.
+                    </p>
+
+                    <div class="hero-actions">
+                        <a href="/robotics/" class="btn-primary btn-md">
+                            <span>Launch Infinity Net</span>
+                            <svg class="icon-arrow" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M5 12h14"/>
+                                <path d="m13 6 6 6-6 6"/>
+                            </svg>
+                        </a>
+                        <a href="#roadmap-section" class="btn-secondary btn-md">
+                            <span>See All Live Features</span>
+                        </a>
+                    </div>
+
+                    <p class="hero-footnote">
+                        Cloudflare Pages + D1 SQLite &middot; Encrypted group join codes &middot; Self-bootstrapping database &middot; Zero subscription fees
+                    </p>
+                </div>
+
+                <!-- Right Workspace Overview Card -->
+                <aside class="glass-well overview-card hero-enter delay-2" aria-label="Workspace module status">
+                    <div class="overview-header">
+                        <div>
+                            <h2 class="overview-title">Infinity Net Workspace</h2>
+                            <p class="overview-subtitle">Encrypted team hub &middot; Claim a group as Admin</p>
+                        </div>
+                        <span class="version-pill font-mono-num">v2026.6</span>
+                    </div>
+
+                    <ul class="overview-list">
+                        <li class="overview-row">
+                            <a href="/robotics/" class="overview-row-link">
+                                <span class="overview-row-text">
+                                    <span class="overview-item-title">Match Scouting &amp; Telemetry</span>
+                                    <span class="overview-item-desc">Auto, TeleOp, Endgame &amp; offline UUID sync</span>
+                                </span>
+                                <span class="overview-state overview-state--live">
+                                    <span>Live</span>
+                                    <svg class="icon-arrow" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M5 12h14"/>
+                                        <path d="m13 6 6 6-6 6"/>
+                                    </svg>
+                                </span>
+                            </a>
+                        </li>
+
+                        <li class="overview-row">
+                            <a href="/robotics/" class="overview-row-link">
+                                <span class="overview-row-text">
+                                    <span class="overview-item-title">Team Messaging &amp; Pit Channels</span>
+                                    <span class="overview-item-desc">Scoped rooms, polls, pins &amp; captain directives</span>
+                                </span>
+                                <span class="overview-state overview-state--live">
+                                    <span>Live</span>
+                                    <svg class="icon-arrow" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M5 12h14"/>
+                                        <path d="m13 6 6 6-6 6"/>
+                                    </svg>
+                                </span>
+                            </a>
+                        </li>
+
+                        <li class="overview-row">
+                            <a href="/robotics/" class="overview-row-link">
+                                <span class="overview-row-text">
+                                    <span class="overview-item-title">Engineering Notebook &amp; Portfolio</span>
+                                    <span class="overview-item-desc">Shared encrypted daily work logs &amp; revisions</span>
+                                </span>
+                                <span class="overview-state overview-state--live">
+                                    <span>Live</span>
+                                    <svg class="icon-arrow" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M5 12h14"/>
+                                        <path d="m13 6 6 6-6 6"/>
+                                    </svg>
+                                </span>
+                            </a>
+                        </li>
+
+                        <li class="overview-row">
+                            <a href="/robotics/" class="overview-row-link">
+                                <span class="overview-row-text">
+                                    <span class="overview-item-title">Requisition Sheet &amp; Budget</span>
+                                    <span class="overview-item-desc">SKUs, approvals, receipts &amp; season spend</span>
+                                </span>
+                                <span class="overview-state overview-state--live">
+                                    <span>Live</span>
+                                    <svg class="icon-arrow" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M5 12h14"/>
+                                        <path d="m13 6 6 6-6 6"/>
+                                    </svg>
+                                </span>
+                            </a>
+                        </li>
+                    </ul>
+
+                    <div class="overview-footer">
+                        <span>Cloudflare Pages &middot; D1 SQLite</span>
+                        <span class="overview-health">
+                            <span class="live-indicator live-indicator--sm" aria-hidden="true"></span>
+                            <span>Hub Online</span>
+                        </span>
+                    </div>
+                </aside>
+            </div>
+        </section>
+
+        <!-- Problem -> Solution Strip -->
+        <section class="section-block scroll-reveal" aria-labelledby="why-heading">
+            <div class="section-header">
+                <div>
+                    <p class="section-eyebrow">Why Teams Switch</p>
+                    <h2 id="why-heading" class="section-title">Less scrambling between matches and build nights</h2>
+                </div>
+                <p class="section-desc">
+                    Most FTC seasons break down in the gaps between disconnected tools—lost sheets, buried decisions, and untracked orders.
+                </p>
+            </div>
+
+            <div class="pain-grid">
+                <article class="surface-card pain-card">
+                    <p class="pain-label">Instead of paper &amp; flaky forms</p>
+                    <h3 class="pain-title">Capture matches with no gym Wi-Fi</h3>
+                    <p class="pain-desc">
+                        Scouts log scores locally with unique client UUIDs. When cellular or venue Wi-Fi returns, records sync once without duplicate rows.
+                    </p>
+                </article>
+
+                <article class="surface-card pain-card">
+                    <p class="pain-label">Instead of noisy group chats</p>
+                    <h3 class="pain-title">Keep pit decisions visible</h3>
+                    <p class="pain-desc">
+                        Separate general chatter from mechanical, programming, and captain directives so strategy updates never scroll out of sight before elimination rounds.
+                    </p>
+                </article>
+
+                <article class="surface-card pain-card">
+                    <p class="pain-label">Instead of week-of-qualifier docs</p>
+                    <h3 class="pain-title">Document as you build</h3>
+                    <p class="pain-desc">
+                        Structured notebook entries tie each design decision to test numbers and authorship, making judges' portfolio curation straightforward.
+                    </p>
+                </article>
+
+                <article class="surface-card pain-card">
+                    <p class="pain-label">Instead of surprise credit-card bills</p>
+                    <h3 class="pain-title">Know what was requested and approved</h3>
+                    <p class="pain-desc">
+                        Every part flows through a clear status chain with unit costs, shipping, vendor links, and captain or mentor sign-off before ordering.
+                    </p>
+                </article>
+            </div>
+        </section>
+
+        <!-- Detailed Module Showcases -->
+        <section id="modules-section" class="section-block scroll-reveal" aria-labelledby="modules-heading">
+            <div class="section-header">
+                <div>
+                    <p class="section-eyebrow">Platform Modules</p>
+                    <h2 id="modules-heading" class="section-title">Four integrated tools, one team record</h2>
+                </div>
+                <p class="section-desc">
+                    All four modules—scouting, messaging, engineering notebooks &amp; portfolios, and requisition sheets—run in production today inside <span class="path-token">/robotics/</span>.
+                </p>
+            </div>
+
+            <div class="showcase-stack">
+                <!-- Module 01: Match Scouting (Live) -->
+                <article id="module-scouting" class="surface-card showcase-row">
+                    <div class="showcase-copy">
+                        <div class="showcase-meta">
+                            <span class="module-index font-mono-num">Module 01</span>
+                            <span class="badge badge-live">Live in Hub</span>
+                        </div>
+                        <h3 class="showcase-title">Match Scouting &amp; Alliance Analytics</h3>
+                        <p class="showcase-desc">
+                            Built for speed in the bleachers and accuracy during alliance selection. Every submission tracks the match number, alliance slot, phase-by-phase scoring, match outcome, freeform pit notes, and which scout recorded it—isolated strictly to your team's database.
+                        </p>
+                        <ul class="detail-list">
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Full match breakdown:</strong> Autonomous leave, park, hive tips, and cells; TeleOp hive tips, cells, and garden; Endgame flowers, nectar, and park.</span>
+                            </li>
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Offline-first reliability:</strong> Queues locally when venue networks drop and reconciles to D1 via idempotent client UUIDs to block duplicates.</span>
+                            </li>
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Alliance-ready summaries:</strong> Groups records by team number and match order for fast pre-match briefings and pick-list checks.</span>
+                            </li>
+                        </ul>
+                        <div class="showcase-actions">
+                            <a href="/robotics/" class="btn-primary btn-sm">
+                                <span>Open Scouting Console</span>
+                                <svg class="icon-arrow" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M5 12h14"/>
+                                    <path d="m13 6 6 6-6 6"/>
+                                </svg>
+                            </a>
+                            <span class="showcase-route font-mono-num">/robotics/</span>
+                        </div>
+                    </div>
+
+                    <div class="glass-well preview-shell" aria-label="Sample match scouting record preview">
+                        <div class="preview-topbar">
+                            <span class="preview-title">Match Log &middot; Team 17034</span>
+                            <span class="preview-tag">Sample record</span>
+                        </div>
+                        <div class="preview-grid-3">
+                            <div class="mini-metric">
+                                <span class="mini-label">Match</span>
+                                <span class="mini-value font-mono-num">Q-14</span>
+                            </div>
+                            <div class="mini-metric">
+                                <span class="mini-label">Alliance</span>
+                                <span class="mini-value">Red 1</span>
+                            </div>
+                            <div class="mini-metric">
+                                <span class="mini-label">Outcome</span>
+                                <span class="mini-value mini-value--accent">WIN</span>
+                            </div>
+                        </div>
+                        <dl class="phase-breakdown">
+                            <div class="phase-line">
+                                <dt>Autonomous (0:30)</dt>
+                                <dd class="font-mono-num">Leave &middot; 2 Hive &middot; 4 Cells</dd>
+                            </div>
+                            <div class="phase-line">
+                                <dt>TeleOp (2:00)</dt>
+                                <dd class="font-mono-num">5 Hive &middot; 9 Cells &middot; Garden</dd>
+                            </div>
+                            <div class="phase-line">
+                                <dt>Endgame (1:00)</dt>
+                                <dd class="font-mono-num">2 Flowers &middot; 1 Nectar &middot; Park</dd>
+                            </div>
+                        </dl>
+                        <div class="preview-note">
+                            <span class="preview-note-label">Scout Note</span>
+                            <p>Consistent auto path; fast cycle recovery after defense in TeleOp.</p>
+                        </div>
+                        <div class="preview-foot font-mono-num">
+                            <span>UUID synced</span>
+                            <span class="preview-foot-ok">BIOBUZZ schema</span>
+                        </div>
+                    </div>
+                </article>
+
+                <!-- Module 02: Team Messaging (Live) -->
+                <article id="module-messaging" class="surface-card showcase-row showcase-row--reverse">
+                    <div class="showcase-copy">
+                        <div class="showcase-meta">
+                            <span class="module-index font-mono-num">Module 02</span>
+                            <span class="badge badge-live">Live in Hub</span>
+                        </div>
+                        <h3 class="showcase-title">Team Messaging &amp; Pit Channels</h3>
+                        <p class="showcase-desc">
+                            Purpose-built communication that keeps your pit crew, drive team, and scouting stands aligned without leaking team strategy. Spin up specialized channels for sub-teams and switch cleanly between private rooms, leadership directives, and public alliance feeds.
+                        </p>
+                        <ul class="detail-list">
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Three message scopes:</strong> Private <span class="path-token">group</span> channels isolated per team, <span class="path-token">captain</span> directive lanes, and <span class="path-token">public</span> cross-team alliance feeds.</span>
+                            </li>
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Structured threads:</strong> Inline reply previews, pinned match callouts, quick tactical reactions, and embedded team polls.</span>
+                            </li>
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Custom sub-team rooms:</strong> Create dedicated channels such as drivetrain, vision, or pit-checklist inside your team boundary.</span>
+                            </li>
+                        </ul>
+                        <div class="showcase-actions">
+                            <a href="/robotics/" class="btn-primary btn-sm">
+                                <span>Open Pit Comms</span>
+                                <svg class="icon-arrow" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M5 12h14"/>
+                                    <path d="m13 6 6 6-6 6"/>
+                                </svg>
+                            </a>
+                            <span class="showcase-route font-mono-num">#general &middot; captain</span>
+                        </div>
+                    </div>
+
+                    <div class="glass-well preview-shell" aria-label="Sample pit messaging thread preview">
+                        <div class="preview-topbar">
+                            <span class="preview-title font-mono-num">#pit-strategy</span>
+                            <span class="preview-tag">Sample thread</span>
+                        </div>
+                        <div class="chat-feed">
+                            <div class="chat-msg chat-msg--pinned">
+                                <div class="chat-head">
+                                    <span class="chat-author">drive-lead</span>
+                                    <span class="role-chip role-chip--captain">Captain</span>
+                                    <span class="chat-pin">Pinned</span>
+                                </div>
+                                <p class="chat-text">Check battery voltage before Match 14. Swap intake zip-ties right after inspection.</p>
+                            </div>
+                            <div class="chat-msg">
+                                <div class="chat-head">
+                                    <span class="chat-author">scout-stand-a</span>
+                                    <span class="role-chip">Member</span>
+                                </div>
+                                <p class="chat-text">Logged opponent Q-12 cycle time in scouting. Their left-side auto misses if blocked.</p>
+                            </div>
+                            <div class="chat-poll">
+                                <div class="poll-question">Poll: Starting auto lane for Q-14?</div>
+                                <div class="poll-option">
+                                    <div class="poll-label-row">
+                                        <span>Left hive &rarr; park</span>
+                                        <span class="font-mono-num">67%</span>
+                                    </div>
+                                    <span class="poll-bar"><span class="poll-bar-fill poll-bar-fill--67"></span></span>
+                                </div>
+                                <div class="poll-option">
+                                    <div class="poll-label-row">
+                                        <span>Right cells &rarr; garden</span>
+                                        <span class="font-mono-num">33%</span>
+                                    </div>
+                                    <span class="poll-bar"><span class="poll-bar-fill poll-bar-fill--33"></span></span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </article>
+
+                <!-- Module 03: Engineering Notebook & Portfolio (Live) -->
+                <article id="module-notebook" class="surface-card showcase-row">
+                    <div class="showcase-copy">
+                        <div class="showcase-meta">
+                            <span class="module-index font-mono-num">Module 03</span>
+                            <span class="badge badge-live">Live in Hub</span>
+                        </div>
+                        <h3 class="showcase-title">Engineering Notebook &amp; Portfolio</h3>
+                        <p class="showcase-desc">
+                            Stop pasting screenshots into sprawling slide decks the night before a qualifier. Capture everyday shop progress as structured records—linking design goals, alternatives considered, test metrics, and author credit—then select the strongest entries for a crisp judges' portfolio export.
+                        </p>
+                        <ul class="detail-list">
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Shared daily work logs:</strong> Record date, category, tags, and progress notes encrypted at rest inside your isolated team group.</span>
+                            </li>
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Collaborative revision tracking:</strong> Any teammate can edit entries with optimistic concurrency so simultaneous edits never overwrite each other.</span>
+                            </li>
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Organized doc viewer:</strong> Search across titles, tags, dates, and body notes, filter by subsystem category, and pin key entries.</span>
+                            </li>
+                        </ul>
+                        <div class="showcase-actions">
+                            <a href="/robotics/" class="btn-primary btn-sm">
+                                <span>Open Notebooks in Hub</span>
+                                <svg class="icon-arrow" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M5 12h14"/>
+                                    <path d="m13 6 6 6-6 6"/>
+                                </svg>
+                            </a>
+                            <span class="showcase-route">Live at <span class="path-token">/robotics/</span></span>
+                        </div>
+                    </div>
+
+                    <div class="glass-well preview-shell" aria-label="Engineering notebook design preview">
+                        <div class="preview-topbar">
+                            <span class="preview-title">Entry #042 &middot; Intake V3</span>
+                            <span class="preview-tag">Design preview</span>
+                        </div>
+                        <div class="nb-meta-row">
+                            <span class="nb-tag">Mechanical</span>
+                            <span class="nb-tag">Test Log</span>
+                            <span class="nb-tag nb-tag--highlight">Portfolio Candidate</span>
+                        </div>
+                        <div class="nb-body">
+                            <div class="nb-field">
+                                <span class="nb-label">Objective</span>
+                                <p>Reduce jam rate when collecting angled field elements at full drivetrain speed.</p>
+                            </div>
+                            <div class="nb-field">
+                                <span class="nb-label">Measured Outcome</span>
+                                <p class="font-mono-num">18/20 clean pickups &middot; 1.4s avg transfer (V2: 12/20, 2.3s)</p>
+                            </div>
+                            <div class="nb-field">
+                                <span class="nb-label">Decision</span>
+                                <p>Adopted compliant 3D-printed spacer rail; queued revised mount for competition robot.</p>
+                            </div>
+                        </div>
+                        <div class="preview-foot">
+                            <span>Signed by 3 contributors</span>
+                            <span class="font-mono-num">Rev 3</span>
+                        </div>
+                    </div>
+                </article>
+
+                <!-- Module 04: Requisition Sheet (Live) -->
+                <article id="module-requisition" class="surface-card showcase-row showcase-row--reverse">
+                    <div class="showcase-copy">
+                        <div class="showcase-meta">
+                            <span class="module-index font-mono-num">Module 04</span>
+                            <span class="badge badge-live">Live in Hub</span>
+                        </div>
+                        <h3 class="showcase-title">Requisition Sheet &amp; Budget Ledger</h3>
+                        <p class="showcase-desc">
+                            Keep mechanical leads, treasurers, and mentors looking at the exact same purchasing ledger. Submit part requests with vendor links and SKUs, review unit and shipping totals automatically, and advance orders through a transparent approval lifecycle.
+                        </p>
+                        <ul class="detail-list">
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Full line-item records:</strong> Item name, vendor, SKU/URL, quantity, unit price, tax/shipping estimate, and target subsystem.</span>
+                            </li>
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Role-gated approvals:</strong> Members submit requests; Captains and Admins review, approve, reject with notes, and mark orders received.</span>
+                            </li>
+                            <li>
+                                <span class="detail-check" aria-hidden="true"></span>
+                                <span><strong>Budget awareness:</strong> Live committed vs. pending, approved, and received spend totals plus one-click CSV export.</span>
+                            </li>
+                        </ul>
+                        <div class="showcase-actions">
+                            <a href="/robotics/" class="btn-primary btn-sm">
+                                <span>Open Requisitions in Hub</span>
+                                <svg class="icon-arrow" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M5 12h14"/>
+                                    <path d="m13 6 6 6-6 6"/>
+                                </svg>
+                            </a>
+                            <span class="showcase-route">Live at <span class="path-token">/robotics/</span></span>
+                        </div>
+                    </div>
+
+                    <div class="glass-well preview-shell" aria-label="Requisition sheet design preview">
+                        <div class="preview-topbar">
+                            <span class="preview-title">Season Parts Ledger</span>
+                            <span class="preview-tag">Design preview</span>
+                        </div>
+                        <ul class="req-list">
+                            <li class="req-row">
+                                <div class="req-item">
+                                    <span class="req-name">Planetary Gearmotor (Qty 2)</span>
+                                    <span class="req-sub">Drivetrain &middot; Vendor SKU</span>
+                                </div>
+                                <div class="req-right">
+                                    <span class="req-cost font-mono-num">$79.98</span>
+                                    <span class="req-status req-status--approved">Approved</span>
+                                </div>
+                            </li>
+                            <li class="req-row">
+                                <div class="req-item">
+                                    <span class="req-name">Polycarbonate Sheet 1/8&quot;</span>
+                                    <span class="req-sub">Intake guard &middot; Raw stock</span>
+                                </div>
+                                <div class="req-right">
+                                    <span class="req-cost font-mono-num">$34.50</span>
+                                    <span class="req-status req-status--requested">Requested</span>
+                                </div>
+                            </li>
+                            <li class="req-row">
+                                <div class="req-item">
+                                    <span class="req-name">M4 Socket Cap Assortment</span>
+                                    <span class="req-sub">Pit consumables</span>
+                                </div>
+                                <div class="req-right">
+                                    <span class="req-cost font-mono-num">$18.25</span>
+                                    <span class="req-status req-status--received">Received</span>
+                                </div>
+                            </li>
+                        </ul>
+                        <div class="preview-foot font-mono-num">
+                            <span>Sample subtotal: $132.73</span>
+                            <span class="preview-foot-ok">Tracked by status</span>
+                        </div>
+                    </div>
+                </article>
+            </div>
+        </section>
+
+        <!-- How It Works -->
+        <section id="workflow-section" class="section-block scroll-reveal" aria-labelledby="workflow-heading">
+            <div class="section-header">
+                <div>
+                    <p class="section-eyebrow">How It Works</p>
+                    <h2 id="workflow-heading" class="section-title">From repo deploy to competition day</h2>
+                </div>
+                <p class="section-desc">
+                    Designed to stay lightweight enough for a student engineering lead to deploy and maintain all season.
+                </p>
+            </div>
+
+            <ol class="steps-grid">
+                <li class="surface-card interactive-card step-card">
+                    <span class="step-num font-mono-num">01</span>
+                    <h3 class="step-title">Deploy on Cloudflare Pages + D1</h3>
+                    <p class="step-desc">
+                        Host the static frontend and serverless SQLite database on your own account. No separate VM, Docker cluster, or monthly database bill required for typical FTC team traffic.
+                    </p>
+                </li>
+
+                <li class="surface-card interactive-card step-card">
+                    <span class="step-num font-mono-num">02</span>
+                    <h3 class="step-title">Assign your team ID &amp; roles</h3>
+                    <p class="step-desc">
+                        Scope accounts, channels, and scouting tables under a unique team identifier. Promote student leads to Captain and mentors or admins to oversee settings and approvals.
+                    </p>
+                </li>
+
+                <li class="surface-card interactive-card step-card">
+                    <span class="step-num font-mono-num">03</span>
+                    <h3 class="step-title">Scout, coordinate, and keep history</h3>
+                    <p class="step-desc">
+                        Use the hub across build nights and qualifiers—queuing match data offline in the stands, pinning pit fixes in team channels, and preserving your full season record in SQL.
+                    </p>
+                </li>
+            </ol>
+        </section>
+
+        <!-- Roles & Permissions Matrix -->
+        <section id="roles-section" class="section-block scroll-reveal" aria-labelledby="roles-heading">
+            <div class="section-header">
+                <div>
+                    <p class="section-eyebrow">Access Control &amp; Security</p>
+                    <h2 id="roles-heading" class="section-title">Role-based permissions per team</h2>
+                </div>
+                <p class="section-desc">
+                    Accounts map to three roles defined in the database schema. Phase 02 adds revocable sessions, salted password KDF, and server-verified checks on every endpoint.
+                </p>
+            </div>
+
+            <div class="surface-card table-card">
+                <div class="table-scroll" role="region" aria-label="Role permissions comparison table" tabindex="0">
+                    <table class="roles-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">Capability</th>
+                                <th scope="col">Member</th>
+                                <th scope="col">Captain</th>
+                                <th scope="col">Admin</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <th scope="row">Log &amp; sync match scouting records</th>
+                                <td><span class="perm-yes">Allowed</span></td>
+                                <td><span class="perm-yes">Allowed</span></td>
+                                <td><span class="perm-yes">Allowed</span></td>
+                            </tr>
+                            <tr>
+                                <th scope="row">Post in private team &amp; alliance feeds</th>
+                                <td><span class="perm-yes">Allowed</span></td>
+                                <td><span class="perm-yes">Allowed</span></td>
+                                <td><span class="perm-yes">Allowed</span></td>
+                            </tr>
+                            <tr>
+                                <th scope="row">Publish captain directives &amp; pin updates</th>
+                                <td><span class="perm-no">Read only</span></td>
+                                <td><span class="perm-yes">Allowed</span></td>
+                                <td><span class="perm-yes">Allowed</span></td>
+                            </tr>
+                            <tr>
+                                <th scope="row">Create / manage custom team channels</th>
+                                <td><span class="perm-mid">Limited</span></td>
+                                <td><span class="perm-yes">Allowed</span></td>
+                                <td><span class="perm-yes">Allowed</span></td>
+                            </tr>
+                            <tr>
+                                <th scope="row">Submit notebook entries &amp; curate portfolio <span class="table-plan">(Planned)</span></th>
+                                <td><span class="perm-mid">Draft / Log</span></td>
+                                <td><span class="perm-yes">Curate</span></td>
+                                <td><span class="perm-yes">Curate</span></td>
+                            </tr>
+                            <tr>
+                                <th scope="row">Approve part requisitions &amp; track spend <span class="table-plan">(Planned)</span></th>
+                                <td><span class="perm-mid">Request</span></td>
+                                <td><span class="perm-yes">Review</span></td>
+                                <td><span class="perm-yes">Final Sign-off</span></td>
+                            </tr>
+                            <tr>
+                                <th scope="row">Manage team roster, roles &amp; security settings</th>
+                                <td><span class="perm-no">Restricted</span></td>
+                                <td><span class="perm-no">Restricted</span></td>
+                                <td><span class="perm-yes">Full Control</span></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="arch-grid">
+                <article class="surface-card interactive-card arch-card">
+                    <span class="icon-tile icon-tile--sm" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="5" y="11" width="14" height="10" rx="2"/>
+                            <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+                        </svg>
+                    </span>
+                    <h3 class="arch-title">Isolated Team Boundaries</h3>
+                    <p class="arch-desc">
+                        Every user, channel, message, and scouting row keys off a team group ID so teams hosting together never see each other's private logs or strategy notes.
+                    </p>
+                </article>
+
+                <article class="surface-card interactive-card arch-card">
+                    <span class="icon-tile icon-tile--sm" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/>
+                            <path d="m9.5 12 1.8 1.8 3.7-3.8"/>
+                        </svg>
+                    </span>
+                    <h3 class="arch-title">Strict CSP-Ready Shell</h3>
+                    <p class="arch-desc">
+                        Zero third-party JS CDNs, zero inline event handlers, and no unsafe HTML interpolation on this landing page—built to pair cleanly with strict Content Security Policy headers.
+                    </p>
+                </article>
+
+                <article class="surface-card interactive-card arch-card">
+                    <span class="icon-tile icon-tile--sm" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                            <ellipse cx="12" cy="5" rx="8" ry="3"/>
+                            <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/>
+                            <path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/>
+                        </svg>
+                    </span>
+                    <h3 class="arch-title">Your Own SQLite Data</h3>
+                    <p class="arch-desc">
+                        No proprietary cloud lock-in. Data lives in standard SQL tables on Cloudflare D1 so your team can back up, audit, or export season records directly.
+                    </p>
+                </article>
+            </div>
+        </section>
+
+        <!-- Rollout Roadmap -->
+        <section id="roadmap-section" class="section-block scroll-reveal" aria-labelledby="roadmap-heading">
+            <div class="section-header">
+                <div>
+                    <p class="section-eyebrow">Roadmap</p>
+                    <h2 id="roadmap-heading" class="section-title">Development sequence</h2>
+                </div>
+                <p class="section-desc">
+                    Security comes before expanding data models so notebooks and purchasing records launch on hardened foundations.
+                </p>
+            </div>
+
+            <div class="roadmap-grid">
+                <article class="surface-card interactive-card roadmap-card roadmap-card--live">
+                    <div class="phase-rail" aria-hidden="true">
+                        <span class="phase-rail-fill phase-rail-fill--done"></span>
+                    </div>
+                    <div class="roadmap-head">
+                        <span class="roadmap-phase font-mono-num">Phase 01</span>
+                        <span class="badge badge-live">Live</span>
+                    </div>
+                    <h3 class="roadmap-title">Scouting &amp; Pit Comms</h3>
+                    <p class="roadmap-desc">
+                        Production D1 match scouting database, offline UUID queue, custom channels, replies, pins, reactions, polls, and captain directives inside <span class="path-token">/robotics/</span>.
+                    </p>
+                </article>
+
+                <article class="surface-card interactive-card roadmap-card roadmap-card--live">
+                    <div class="phase-rail" aria-hidden="true">
+                        <span class="phase-rail-fill phase-rail-fill--done"></span>
+                    </div>
+                    <div class="roadmap-head">
+                        <span class="roadmap-phase font-mono-num">Phase 02</span>
+                        <span class="badge badge-live">Live</span>
+                    </div>
+                    <h3 class="roadmap-title">Security Hardening</h3>
+                    <p class="roadmap-desc">
+                        Revocable SHA-256 session tokens, PBKDF2 password hashing, AES-256-GCM encryption at rest, foreign-key constraints, strict role checks, and CSP/HSTS headers.
+                    </p>
+                </article>
+
+                <article class="surface-card interactive-card roadmap-card roadmap-card--live">
+                    <div class="phase-rail" aria-hidden="true">
+                        <span class="phase-rail-fill phase-rail-fill--done"></span>
+                    </div>
+                    <div class="roadmap-head">
+                        <span class="roadmap-phase font-mono-num">Phase 03</span>
+                        <span class="badge badge-live">Available Now</span>
+                    </div>
+                    <h3 class="roadmap-title">Engineering Notebook</h3>
+                    <p class="roadmap-desc">
+                        Live in <span class="path-token">/robotics/</span>: shared encrypted daily work logs with subsystem categories, search, tags, pinning, and revision-tracked team editing.
+                    </p>
+                </article>
+
+                <article class="surface-card interactive-card roadmap-card roadmap-card--live">
+                    <div class="phase-rail" aria-hidden="true">
+                        <span class="phase-rail-fill phase-rail-fill--done"></span>
+                    </div>
+                    <div class="roadmap-head">
+                        <span class="roadmap-phase font-mono-num">Phase 04</span>
+                        <span class="badge badge-live">Available Now</span>
+                    </div>
+                    <h3 class="roadmap-title">Requisition Sheet</h3>
+                    <p class="roadmap-desc">
+                        Auditable part requests with vendor links, SKU tracking, receipt records, automatic cost rollups, and clear approval states.
+                    </p>
+                    <p class="workflow-strip" aria-label="Approval workflow stages">
+                        <span class="workflow-step">Draft</span>
+                        <span class="workflow-sep" aria-hidden="true">&rarr;</span>
+                        <span class="workflow-step">Requested</span>
+                        <span class="workflow-sep" aria-hidden="true">&rarr;</span>
+                        <span class="workflow-step">Approved</span>
+                        <span class="workflow-sep" aria-hidden="true">&rarr;</span>
+                        <span class="workflow-step">Received</span>
+                    </p>
+                </article>
+
+                <article class="surface-card interactive-card roadmap-card roadmap-card--live">
+                    <div class="phase-rail" aria-hidden="true">
+                        <span class="phase-rail-fill phase-rail-fill--done"></span>
+                    </div>
+                    <div class="roadmap-head">
+                        <span class="roadmap-phase font-mono-num">Phase 05</span>
+                        <span class="badge badge-live">Available Now</span>
+                    </div>
+                    <h3 class="roadmap-title">TeamCode &amp; Versions</h3>
+                    <p class="roadmap-desc">
+                        Upload and edit encrypted source code with full revision history, one-click rollback, live collaborator presence, and optimistic conflict protection.
+                    </p>
+                </article>
+
+                <article class="surface-card interactive-card roadmap-card roadmap-card--live">
+                    <div class="phase-rail" aria-hidden="true">
+                        <span class="phase-rail-fill phase-rail-fill--done"></span>
+                    </div>
+                    <div class="roadmap-head">
+                        <span class="roadmap-phase font-mono-num">Phase 06</span>
+                        <span class="badge badge-live">Available Now</span>
+                    </div>
+                    <h3 class="roadmap-title">Groq AI &amp; @groq Chat</h3>
+                    <p class="roadmap-desc">
+                        Team admins store encrypted Groq API keys. Mention <span class="path-token">@groq</span> in Discord-style channels or ask the AI Agent to create requisitions, docs, slide decks, and TeamCode files.
+                    </p>
+                </article>
+
+                <article class="surface-card interactive-card roadmap-card roadmap-card--live">
+                    <div class="phase-rail" aria-hidden="true">
+                        <span class="phase-rail-fill phase-rail-fill--done"></span>
+                    </div>
+                    <div class="roadmap-head">
+                        <span class="roadmap-phase font-mono-num">Phase 07</span>
+                        <span class="badge badge-live">Available Now</span>
+                    </div>
+                    <h3 class="roadmap-title">HTML Widgets &amp; Themes</h3>
+                    <p class="roadmap-desc">
+                        Local-storage mini-apps shared encrypted across your team inside isolated sandboxed iframes, plus accent themes, compact density, and Gemini-style dashboard home.
+                    </p>
+                </article>
+
+                <article class="surface-card interactive-card roadmap-card roadmap-card--live">
+                    <div class="phase-rail" aria-hidden="true">
+                        <span class="phase-rail-fill phase-rail-fill--done"></span>
+                    </div>
+                    <div class="roadmap-head">
+                        <span class="roadmap-phase font-mono-num">Phase 08</span>
+                        <span class="badge badge-live">Available Now</span>
+                    </div>
+                    <h3 class="roadmap-title">Admin Suite &amp; Portability</h3>
+                    <p class="roadmap-desc">
+                        First user to claim a group becomes Admin and sets an encrypted join code. Admins can recruit more Admins, export decrypted JSON backups, or delete team data cleanly.
+                    </p>
+                </article>
+            </div>
+        </section>
+
+        <!-- FAQ Accordion (Zero JS native details/summary) -->
+        <section id="faq-section" class="section-block scroll-reveal" aria-labelledby="faq-heading">
+            <div class="section-header">
+                <div>
+                    <p class="section-eyebrow">FAQ</p>
+                    <h2 id="faq-heading" class="section-title">Questions teams ask before deploying</h2>
+                </div>
+                <p class="section-desc">
+                    Straight answers on competition reliability, hosting, and what is ready today.
+                </p>
+            </div>
+
+            <div class="faq-list">
+                <details class="surface-card faq-item" open>
+                    <summary class="faq-summary">
+                        <span>Does scouting still work when gym Wi-Fi drops out?</span>
+                        <span class="faq-icon" aria-hidden="true"></span>
+                    </summary>
+                    <div class="faq-answer">
+                        <p>
+                            Yes. Scouting entries queue locally in the browser with an idempotent client UUID so scouts can keep logging back-to-back matches even with no signal. When connectivity returns, queued rows sync once to Cloudflare D1 without creating duplicates.
+                        </p>
+                    </div>
+                </details>
+
+                <details class="surface-card faq-item">
+                    <summary class="faq-summary">
+                        <span>Can multiple FTC teams share one deployment safely?</span>
+                        <span class="faq-icon" aria-hidden="true"></span>
+                    </summary>
+                    <div class="faq-answer">
+                        <p>
+                            Yes—the database schema scopes users, custom channels, private messages, and scouting logs by team group ID. Only messages explicitly marked as public appear in cross-team alliance feeds. Phase 02 tightens this further by adding foreign keys and stripping member emails from feed rows.
+                        </p>
+                    </div>
+                </details>
+
+                <details class="surface-card faq-item">
+                    <summary class="faq-summary">
+                        <span>Which modules are ready to use right now?</span>
+                        <span class="faq-icon" aria-hidden="true"></span>
+                    </summary>
+                    <div class="faq-answer">
+                        <p>
+                            Match Scouting and Team Messaging are live inside <span class="path-token">/robotics/</span>. The Engineering Notebook / Portfolio and Requisition Sheet modules are planned for Phases 03 and 04, sequenced right after the Phase 02 security hardening release.
+                        </p>
+                    </div>
+                </details>
+
+                <details class="surface-card faq-item">
+                    <summary class="faq-summary">
+                        <span>What does it cost to host?</span>
+                        <span class="faq-icon" aria-hidden="true"></span>
+                    </summary>
+                    <div class="faq-answer">
+                        <p>
+                            There are no licensing or per-seat charges from Infinity Net. The stack targets Cloudflare Pages and D1 SQLite, which keeps hosting lightweight and inexpensive (often within free usage tiers depending on your team's traffic and Cloudflare's current limits).
+                        </p>
+                    </div>
+                </details>
+
+                <details class="surface-card faq-item">
+                    <summary class="faq-summary">
+                        <span>Are student records locked into this app?</span>
+                        <span class="faq-icon" aria-hidden="true"></span>
+                    </summary>
+                    <div class="faq-answer">
+                        <p>
+                            No. Because every record lives in standard SQLite tables on your own D1 instance, your team retains full ownership and can dump or migrate match data, messages, and future notebook or purchasing records whenever needed.
+                        </p>
+                    </div>
+                </details>
+            </div>
+        </section>
+
+        <!-- Closing CTA -->
+        <section class="surface-card cta-panel scroll-reveal" aria-labelledby="cta-heading">
+            <div class="cta-grid">
+                <div class="cta-copy">
+                    <p class="section-eyebrow">Ready for the next match</p>
+                    <h2 id="cta-heading" class="cta-title">Launch the live hub or follow the security-first rebuild.</h2>
+                    <p class="cta-desc">
+                        Open the active Team 17034 workspace for scouting and pit communications, or review the roadmap before deploying an instance for your own team.
+                    </p>
+                    <div class="hero-actions">
+                        <a href="/robotics/" class="btn-primary btn-md">
+                            <span>Launch Robotics Hub</span>
+                            <svg class="icon-arrow" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M5 12h14"/>
+                                <path d="m13 6 6 6-6 6"/>
+                            </svg>
+                        </a>
+                        <a href="#roadmap-section" class="btn-secondary btn-md">
+                            <span>Review Roadmap</span>
+                        </a>
+                    </div>
+                </div>
+
+                <dl class="deploy-stats">
+                    <div class="stat-item glass-well">
+                        <dt class="stat-label">Live Today</dt>
+                        <dd class="stat-value font-mono-num">2</dd>
+                    </div>
+                    <div class="stat-item glass-well">
+                        <dt class="stat-label">Planned Modules</dt>
+                        <dd class="stat-value font-mono-num">2</dd>
+                    </div>
+                    <div class="stat-item glass-well">
+                        <dt class="stat-label">Role Tiers</dt>
+                        <dd class="stat-value font-mono-num">3</dd>
+                    </div>
+                    <div class="stat-item glass-well">
+                        <dt class="stat-label">Root JS</dt>
+                        <dd class="stat-value font-mono-num">0 KB</dd>
+                    </div>
+                </dl>
+            </div>
+        </section>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container footer-grid">
+            <div class="footer-brand">
+                <div class="footer-brand-row">
+                    <span class="brand-mark brand-mark--sm" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M12 2.5 20 7v10l-8 4.5L4 17V7z"/>
+                            <circle cx="12" cy="12" r="3"/>
+                        </svg>
+                    </span>
+                    <span class="footer-brand-name">Infinity Net</span>
+                </div>
+                <p class="footer-brand-desc">
+                    Open-source FIRST Tech Challenge team organization software originated by Team 17034 in Mustang, Oklahoma.
+                </p>
+            </div>
+
+            <nav class="footer-col" aria-label="Product links">
+                <h2 class="footer-col-title">Modules</h2>
+                <a href="#module-scouting">Match Scouting</a>
+                <a href="#module-messaging">Team Messaging</a>
+                <a href="#module-notebook">Engineering Notebook</a>
+                <a href="#module-requisition">Requisition Sheet</a>
+            </nav>
+
+            <nav class="footer-col" aria-label="Platform links">
+                <h2 class="footer-col-title">Platform</h2>
+                <a href="/robotics/" class="font-mono-num">/robotics/</a>
+                <a href="#workflow-section">How It Works</a>
+                <a href="#roles-section">Permissions &amp; Security</a>
+                <a href="#roadmap-section">Roadmap</a>
+                <a href="#faq-section">FAQ</a>
+            </nav>
+
+            <nav class="footer-col" aria-label="Legal links">
+                <h2 class="footer-col-title">Legal</h2>
+                <a href="/privacy.html">Privacy Policy</a>
+                <a href="/terms.html">Terms of Service</a>
+                <a href="/terms.html#appstore-disclaimer">App Store Disclaimer</a>
+            </nav>
+        </div>
+
+        <div class="container footer-bottom">
+            <p>Infinity Net &middot; FTC Team 17034 &middot; Self-hostable on Cloudflare Pages + D1</p>
+            <p><a href="/privacy.html">Privacy</a> &middot; <a href="/terms.html">Terms</a> &middot; <span class="font-mono-num">v2026.6</span></p>
+        </div>
+    </footer>
+</body>
+</html>
