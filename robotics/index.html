@@ -150,14 +150,17 @@
                     Your Team management tool — where should we build today?
                 </p>
 
-                <!-- Gemini-style elevated prompt bar -->
+                <!-- Gemini-style elevated prompt bar (auto-routes directly to internal tools with review step) -->
                 <form onsubmit="submitDashboardPrompt(event)" class="gemini-prompt-shell mt-4 p-2.5 sm:p-3 flex items-center gap-2.5">
                     <span class="pl-2 text-emerald-300 font-mono-tech text-sm select-none" aria-hidden="true"><svg class="w-4 h-4 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg></span>
-                    <input type="text" id="dash-agent-prompt" maxlength="4000" placeholder="Ask Infinity Net AI to summarize notes, draft slides, or review parts..." class="flex-1 bg-transparent text-sm sm:text-base text-white placeholder-slate-400 outline-none px-1 py-2">
-                    <button type="submit" class="btn-neon px-4 py-2 text-xs sm:text-sm rounded-full flex-shrink-0">
+                    <input type="text" id="dash-agent-prompt" maxlength="4000" placeholder="Ask AI anything — create a doc, slide deck, part request, event, or edit TeamCode..." class="flex-1 bg-transparent text-sm sm:text-base text-white placeholder-slate-400 outline-none px-1 py-2">
+                    <button type="submit" id="dash-agent-submit-btn" class="btn-neon px-4 py-2 text-xs sm:text-sm rounded-full flex-shrink-0">
                         Run &rarr;
                     </button>
                 </form>
+
+                <!-- Inline AI Result & Review-Before-Apply Card -->
+                <div id="dash-ai-response-area" class="hidden mt-3 text-left"></div>
 
                 <!-- Quick action pills -->
                 <div class="flex flex-wrap items-center justify-center gap-2 pt-2">
@@ -1696,6 +1699,7 @@
                         <div>
                             <label for="agent-task-type" class="block font-mono-tech text-[10px] text-emerald-300 mb-1">TASK PRESET</label>
                             <select id="agent-task-type" class="input-glass h-9 px-2.5 text-xs font-mono-tech">
+                                <option value="auto" selected>Auto (AI picks the best tool)</option>
                                 <option value="manage_action">Manage Workspace (Create Req / Doc / Slide / Code)</option>
                                 <option value="notebook_summary">Notebook Summary</option>
                                 <option value="portfolio_outline">Portfolio Outline</option>
@@ -1883,6 +1887,6 @@
     <div id="hub-toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
     <!-- Robotics Hub Client Logic -->
-    <script src="/robotics/app.js?v=20261219l"></script>
+    <script src="/robotics/app.js?v=20261220a"></script>
 </body>
 </html>

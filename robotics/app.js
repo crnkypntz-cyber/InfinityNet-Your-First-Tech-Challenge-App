@@ -3961,12 +3961,12 @@ async function loadAgentStatus(showToast = false) {
 }
 
 async function runAgentTask(event) {
-    event.preventDefault();
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
     const errBox = document.getElementById('agent-form-error');
     const btn = document.getElementById('btn-run-agent');
     if (errBox) errBox.classList.add('hidden');
     const payload = {
-        task_type: document.getElementById('agent-task-type')?.value || 'custom',
+        task_type: document.getElementById('agent-task-type')?.value || 'auto',
         model: document.getElementById('agent-model-select')?.value || 'openai/gpt-oss-120b',
         prompt: String(document.getElementById('agent-prompt-input')?.value || '').trim()
     };
@@ -3988,12 +3988,91 @@ async function runAgentTask(event) {
             return;
         }
         document.getElementById('agent-prompt-input').value = '';
-        showHubToast('Agent task completed!');
+        if (data?.status === 'PENDING_REVIEW') {
+            showHubToast('Review proposed AI change before applying');
+        } else {
+            showHubToast('Agent task completed!');
+        }
         await loadAgentStatus(false);
     } catch {
         if (errBox) { errBox.textContent = 'Network error running agent task.'; errBox.classList.remove('hidden'); }
     } finally {
         if (btn) btn.disabled = false;
+    }
+}
+
+function buildPendingReviewCardHtml(pa, scope = 'agent') {
+    const tab = escapeHtml(pa.target_tab || 'dashboard');
+    const label = escapeHtml(String(pa.action || 'action').replace(/_/g, ' ').toUpperCase());
+    const id = Number(pa.id);
+    return `<div class="rounded-xl border border-amber-400/50 bg-amber-500/10 p-3.5 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 font-mono-tech text-[10px]">
+                <span class="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 font-bold">REVIEW REQUIRED</span>
+                <span class="text-white font-bold">${label}</span>
+            </div>
+            <span class="font-mono-tech text-[10px] text-emerald-300">Target: ${tab}</span>
+        </div>
+        ${pa.summary ? `<div class="text-xs text-amber-50/90">${escapeHtml(pa.summary)}</div>` : ''}
+        <pre class="p-2.5 rounded-lg bg-black/50 border border-white/10 text-[11px] text-emerald-100 whitespace-pre-wrap font-mono-tech max-h-56 overflow-y-auto scroll-glass">${escapeHtml(pa.preview || '')}</pre>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+            <button type="button" onclick="cancelPendingAgentAction(${id}, '${scope}')" class="btn-glass px-3 py-1.5 text-xs text-rose-300 border-rose-500/40">Discard</button>
+            <button type="button" onclick="confirmPendingAgentAction(${id}, '${scope}')" class="btn-neon px-4 py-1.5 text-xs font-bold">Approve &amp; Apply to ${tab}</button>
+        </div>
+    </div>`;
+}
+
+async function confirmPendingAgentAction(taskId, scope = 'agent') {
+    const dashArea = document.getElementById('dash-ai-response-area');
+    try {
+        const res = await fetch('/api/agent', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({ action: 'confirm_action', task_id: Number(taskId) })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not apply AI action');
+        const targetTab = data.executed_action?.target_tab || 'dashboard';
+        showHubToast(data.result || 'Changes applied!');
+        if (scope === 'dashboard' && dashArea) {
+            dashArea.innerHTML = `<div class="liquid-glass p-4 border-emerald-400/45 space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono-tech text-[10px] font-bold text-emerald-300 uppercase">APPLIED &amp; SAVED ENCRYPTED</span>
+                    <button type="button" onclick="document.getElementById('dash-ai-response-area').classList.add('hidden')" class="text-xs text-slate-400 hover:text-white">&times;</button>
+                </div>
+                <div class="text-xs sm:text-sm text-white">${escapeHtml(data.result || 'Done.')}</div>
+                <div class="flex justify-end">
+                    <button type="button" onclick="switchHubTab('${escapeHtml(targetTab)}')" class="btn-neon px-4 py-1.5 text-xs">Open ${escapeHtml(targetTab)} &rarr;</button>
+                </div>
+            </div>`;
+            dashArea.classList.remove('hidden');
+        }
+        await loadAgentStatus(false);
+    } catch (err) {
+        showHubToast(err.message || 'Apply failed', true);
+    }
+}
+
+async function cancelPendingAgentAction(taskId, scope = 'agent') {
+    const dashArea = document.getElementById('dash-ai-response-area');
+    try {
+        const res = await fetch('/api/agent', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({ action: 'cancel_action', task_id: Number(taskId) })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not discard action');
+        showHubToast('Discarded — no changes made');
+        if (scope === 'dashboard' && dashArea) {
+            dashArea.classList.add('hidden');
+            dashArea.innerHTML = '';
+        }
+        await loadAgentStatus(false);
+    } catch (err) {
+        showHubToast(err.message || 'Discard failed', true);
     }
 }
 
@@ -4007,13 +4086,16 @@ function renderAgentTasks() {
     }
     list.innerHTML = tasks.map((t) => {
         const stCls = t.status === 'COMPLETED' ? 'text-emerald-300' : t.status === 'FAILED' ? 'text-rose-300' : 'text-amber-300';
+        const bodyHtml = t.status === 'PENDING_REVIEW' && t.pending_action
+            ? buildPendingReviewCardHtml(t.pending_action, 'agent')
+            : (t.result ? '<div class="p-2 rounded bg-black/40 border border-white/10 text-xs text-emerald-50/90 whitespace-pre-wrap font-mono-tech">' + escapeHtml(t.result) + '</div>' : '');
         return '<div class="glass-well p-3 space-y-1.5">' +
             '<div class="flex flex-wrap items-center justify-between gap-2 font-mono-tech text-[10px]">' +
                 '<span class="neon-text font-bold">' + escapeHtml(t.task_type) + ' · ' + escapeHtml(t.model) + '</span>' +
                 '<span class="' + stCls + '">' + escapeHtml(t.status) + (t.total_tokens ? ' · ' + t.total_tokens + ' tok' : '') + '</span>' +
             '</div>' +
             '<div class="text-[11px] text-emerald-100/70 truncate">Prompt: ' + escapeHtml(t.prompt) + '</div>' +
-            (t.result ? '<div class="p-2 rounded bg-black/40 border border-white/10 text-xs text-emerald-50/90 whitespace-pre-wrap font-mono-tech">' + escapeHtml(t.result) + '</div>' : '') +
+            bodyHtml +
         '</div>';
     }).join('');
 }
@@ -4127,14 +4209,50 @@ function renderDashboardHome() {
 async function submitDashboardPrompt(e) {
     e.preventDefault();
     const input = document.getElementById('dash-agent-prompt');
+    const btn = document.getElementById('dash-agent-submit-btn');
+    const area = document.getElementById('dash-ai-response-area');
     const prompt = (input?.value || '').trim();
-    if (!prompt) return;
-    switchHubTab('agent');
-    const agentInput = document.getElementById('agent-prompt-input');
-    if (agentInput) agentInput.value = prompt;
-    if (input) input.value = '';
-    if (typeof runAgentTask === 'function') {
-        await runAgentTask();
+    if (!prompt || !area) return;
+
+    area.classList.remove('hidden');
+    area.innerHTML = `<div class="glass-well p-3.5 text-xs font-mono-tech text-emerald-200 flex items-center gap-2">
+        <span class="status-dot"></span>
+        <span>Analyzing prompt &amp; selecting the right Infinity Net tool...</span>
+    </div>`;
+    if (btn) btn.disabled = true;
+
+    try {
+        const res = await fetch('/api/agent', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({ task_type: 'auto', prompt })
+        });
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        if (!res.ok) {
+            area.innerHTML = `<div class="glass-well p-3.5 border-rose-500/40 text-xs text-rose-300 flex items-center justify-between gap-2">
+                <span>${escapeHtml(data?.error || `AI request failed (HTTP ${res.status})`)}</span>
+                <button type="button" onclick="document.getElementById('dash-ai-response-area').classList.add('hidden')" class="text-slate-400 hover:text-white">&times;</button>
+            </div>`;
+            return;
+        }
+        if (input) input.value = '';
+        if (data?.status === 'PENDING_REVIEW' && data.pending_action) {
+            area.innerHTML = buildPendingReviewCardHtml(data.pending_action, 'dashboard');
+            showHubToast('Review AI proposal before applying');
+        } else {
+            area.innerHTML = `<div class="liquid-glass p-4 border-emerald-400/35 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono-tech text-[10px] font-bold text-emerald-300 uppercase">INFINITY NET AI · ${escapeHtml(data?.model || 'groq')}</span>
+                    <button type="button" onclick="document.getElementById('dash-ai-response-area').classList.add('hidden')" class="text-xs text-slate-400 hover:text-white">&times;</button>
+                </div>
+                <div class="text-xs sm:text-sm text-emerald-50/95 whitespace-pre-wrap leading-relaxed">${escapeHtml(data?.result || 'Done.')}</div>
+            </div>`;
+        }
+    } catch {
+        area.innerHTML = `<div class="glass-well p-3.5 border-rose-500/40 text-xs text-rose-300">Network error contacting Infinity Net AI.</div>`;
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 
