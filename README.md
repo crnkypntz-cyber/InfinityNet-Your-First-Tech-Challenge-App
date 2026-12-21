@@ -83,7 +83,8 @@ InfinityNet-Your-First-Tech-Challenge-App/
 # Example: generate 32-byte base64 keys locally
 openssl rand -base64 32
 ```
-
+Please Star my project if you like it and good luck in your FTC adventures.
+Also feel free to fork and copy my project for your own team!
 ---
 
 ## Legal
