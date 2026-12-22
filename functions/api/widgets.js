@@ -13,7 +13,6 @@ const AES_IV_BYTES = 12;
 const AES_GCM_TAG_BYTES = 16;
 const ENVELOPE_REGEX = /^v\d+:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/;
 const ALLOWED_CATEGORIES = new Set(['TOOL', 'TIMER', 'SCORE', 'CHECKLIST', 'CUSTOM']);
-const MAX_HTML_CHARS = 60_000;
 
 function json(body, init = {}) {
     const headers = new Headers(init.headers || {});
@@ -24,7 +23,10 @@ function json(body, init = {}) {
 
 function bytesToBase64(bytes) {
     let binary = '';
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
     return btoa(binary);
 }
 
@@ -103,11 +105,8 @@ async function resolveUsername(groupId, rawUsername, usernameCt, keysByVersion) 
     return String(rawUsername || '');
 }
 
-async function readJson(request, maxBytes = 120_000) {
-    const len = Number(request.headers.get('Content-Length') || 0);
-    if (len > maxBytes) return { ok: false, error: 'Request payload too large.' };
+async function readJson(request) {
     const text = await request.text().catch(() => '');
-    if (encoder.encode(text).byteLength > maxBytes) return { ok: false, error: 'Request payload too large.' };
     if (!text.trim()) return { ok: false, error: 'Empty request body.' };
     try {
         const data = JSON.parse(text);
@@ -197,9 +196,6 @@ async function handlePost(request, env) {
     const accent = cleanColor(parsed.data.accent);
     const html = typeof parsed.data.html === 'string' ? parsed.data.html : '';
     if (!html.trim()) return json({ error: 'Widget HTML code is required.' }, { status: 400 });
-    if (html.length > MAX_HTML_CHARS) {
-        return json({ error: `Widget HTML exceeds maximum size (${MAX_HTML_CHARS.toLocaleString()} chars).` }, { status: 400 });
-    }
 
     const { activeVersion, activeAesKey } = await getAesKeys(env);
     const ct = await encryptField(html, activeAesKey, { keyVersion: activeVersion, aad: widgetAad(session.group_id) });
