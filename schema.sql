@@ -454,6 +454,19 @@ CREATE TABLE IF NOT EXISTS app_store_listings (
 CREATE INDEX IF NOT EXISTS idx_appstore_installs
     ON app_store_listings(installs DESC, updated_at DESC, id DESC);
 
+CREATE TABLE IF NOT EXISTS team_app_installs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT NOT NULL REFERENCES teams(id) ON DELETE RESTRICT,
+    listing_id INTEGER NOT NULL,
+    widget_id INTEGER NOT NULL,
+    installed_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    UNIQUE(group_id, widget_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_app_installs_group_listing
+    ON team_app_installs(group_id, listing_id);
+
 -- ----------------------------------------------------------------------------
 -- 15. FRC_NOTES TABLE (QUICK FRC TEAM SCRATCHPAD, ENCRYPTED AT REST)
 -- Fast team scratchpad synced from offline localStorage queue.

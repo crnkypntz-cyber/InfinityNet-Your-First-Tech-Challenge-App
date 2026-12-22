@@ -242,6 +242,24 @@ async function handleDelete(request, env) {
     if (!canDelete) return json({ error: 'Only the author, a CAPTAIN, or an ADMIN can remove this shared widget.' }, { status: 403 });
 
     await env.DB.prepare(`DELETE FROM team_widgets WHERE id = ? AND group_id = ?`).bind(id, session.group_id).run();
+    try {
+        const tracked = await env.DB.prepare(
+            `SELECT listing_id FROM team_app_installs WHERE group_id = ? AND widget_id = ?`
+        ).bind(session.group_id, id).all();
+        const listingIds = (tracked.results || []).map((r) => Number(r.listing_id)).filter((n) => n > 0);
+        if (listingIds.length) {
+            await env.DB.prepare(
+                `DELETE FROM team_app_installs WHERE group_id = ? AND widget_id = ?`
+            ).bind(session.group_id, id).run();
+            for (const lid of listingIds) {
+                await env.DB.prepare(
+                    `UPDATE app_store_listings SET installs = CASE WHEN installs > 0 THEN installs - 1 ELSE 0 END WHERE id = ?`
+                ).bind(lid).run();
+            }
+        }
+    } catch {
+        // Ignore if team_app_installs table has not been initialized yet.
+    }
     return json({ ok: true, deleted_id: id });
 }
 

@@ -20,7 +20,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
 
     <!-- Shared Liquid Glass Stylesheet -->
-    <link rel="stylesheet" href="/styles.css?v=20261222c">
+    <link rel="stylesheet" href="/styles.css?v=20261222d">
 </head>
 <body class="hacker-glass-body flex flex-col">
     <div class="fx-aurora" aria-hidden="true">
@@ -2035,13 +2035,16 @@
                 <div>
                     <div class="font-mono-tech text-[10px] text-violet-300 uppercase">// COMMUNITY HTML TOOL MARKETPLACE</div>
                     <h2 class="text-lg sm:text-xl font-extrabold text-white">App Store</h2>
-                    <p class="text-xs text-slate-300/80">Teams publish encrypted sandboxed HTML tools here. Team ADMINs can install any tool directly onto their team&apos;s Dashboard.</p>
+                    <p class="text-xs text-slate-300/80">Teams publish encrypted sandboxed HTML tools here. Team ADMINs can install tools onto the Dashboard, and ADMINs or CAPTAINs can uninstall existing or new apps anytime.</p>
                 </div>
                 <div class="flex gap-2">
                     <button type="button" onclick="loadAppStoreListings(true)" class="btn-glass px-3 py-2 text-xs">Refresh</button>
                     <button type="button" onclick="toggleAppStorePublisher(true)" class="btn-neon px-3.5 py-2 text-xs">+ Publish HTML Tool</button>
                 </div>
             </div>
+
+            <!-- Inline Install Visual Cue Banner -->
+            <div id="appstore-install-banner" class="hidden appstore-install-banner" role="status" aria-live="polite"></div>
 
             <!-- Publish Form -->
             <form id="appstore-publish-form" onsubmit="publishToAppStore(event)" class="hidden liquid-glass p-4 sm:p-5 space-y-3 border-violet-400/35">
@@ -2287,7 +2290,7 @@
     <div id="hub-toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
     <!-- Robotics Hub Client Logic -->
-    <script src="/robotics/app.js?v=20261220a"></script>
+    <script src="/robotics/app.js?v=20261222a"></script>
     <!-- FRC Upgrade Module: Pit Kiosk DnD, Quick FRC Notes, FRC Stats Lookup -->
     <script src="/robotics/frc-upgrade.js?v=20261221b"></script>
     <!-- Left Sidebar Navigation: Collapsible Sub-Menus & Mobile Drawer -->

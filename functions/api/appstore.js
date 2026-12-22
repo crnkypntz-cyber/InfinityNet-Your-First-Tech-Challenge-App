@@ -159,10 +159,29 @@ async function ensureAppStoreTables(env) {
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
         )`
     ).run();
+    await env.DB.prepare(
+        `CREATE TABLE IF NOT EXISTS team_app_installs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_id TEXT NOT NULL REFERENCES teams(id) ON DELETE RESTRICT,
+            listing_id INTEGER NOT NULL,
+            widget_id INTEGER NOT NULL,
+            installed_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            UNIQUE(group_id, widget_id)
+        )`
+    ).run();
+    await env.DB.prepare(
+        `CREATE INDEX IF NOT EXISTS idx_team_app_installs_group_listing
+         ON team_app_installs(group_id, listing_id)`
+    ).run();
     _storeBoot = true;
 }
 
 const STORE_AAD = 'appstore:global';
+
+function mapListingToWidgetCategory(category) {
+    return ['TOOL', 'TIMER', 'SCORE', 'CHECKLIST', 'CUSTOM'].includes(category) ? category : 'TOOL';
+}
 
 function cleanColor(raw) {
     const s = String(raw || '').trim();
@@ -183,22 +202,61 @@ async function handleGet(request, env) {
          LIMIT 60`
     ).all();
 
-    const listings = await Promise.all((results || []).map(async (r) => ({
-        id: r.id,
-        publisher_group_id: r.publisher_group_id,
-        publisher_team: r.team_name,
-        publisher_username: await resolveUsername(r.publisher_group_id, r.pub_username, r.pub_ct, keysByVersion),
-        title: await tryDecryptField(r.title_ciphertext, keysByVersion, STORE_AAD, ''),
-        description: await tryDecryptField(r.description_ciphertext, keysByVersion, STORE_AAD, ''),
-        html: await tryDecryptField(r.html_ciphertext, keysByVersion, STORE_AAD, ''),
-        category: r.category,
-        accent: r.accent,
-        installs: Number(r.installs || 0),
-        is_owner: r.publisher_group_id === session.group_id,
-        created_at: r.created_at
-    })));
+    const teamWidgetsRes = await env.DB.prepare(
+        `SELECT id, title, category FROM team_widgets WHERE group_id = ?`
+    ).bind(session.group_id).all();
+    const teamWidgets = teamWidgetsRes.results || [];
+    const widgetIdSet = new Set(teamWidgets.map((w) => Number(w.id)));
 
-    return json({ listings, is_admin: session.role === 'ADMIN' });
+    const installsRes = await env.DB.prepare(
+        `SELECT listing_id, widget_id FROM team_app_installs WHERE group_id = ?`
+    ).bind(session.group_id).all();
+    const trackedByListing = new Map();
+    for (const row of installsRes.results || []) {
+        const wid = Number(row.widget_id);
+        if (!widgetIdSet.has(wid)) continue;
+        const lid = Number(row.listing_id);
+        if (!trackedByListing.has(lid)) trackedByListing.set(lid, []);
+        trackedByListing.get(lid).push(wid);
+    }
+
+    const legacyByKey = new Map();
+    for (const w of teamWidgets) {
+        const key = `${String(w.title || '').trim().toLowerCase()}::${String(w.category || 'TOOL').trim().toUpperCase()}`;
+        if (!legacyByKey.has(key)) legacyByKey.set(key, []);
+        legacyByKey.get(key).push(Number(w.id));
+    }
+
+    const listings = await Promise.all((results || []).map(async (r) => {
+        const title = await tryDecryptField(r.title_ciphertext, keysByVersion, STORE_AAD, '');
+        const widgetCat = mapListingToWidgetCategory(r.category);
+        const trackedIds = trackedByListing.get(Number(r.id)) || [];
+        const legacyKey = `${title.trim().toLowerCase()}::${widgetCat}`;
+        const legacyIds = trackedIds.length ? [] : (legacyByKey.get(legacyKey) || []);
+        const installedWidgetIds = trackedIds.length ? trackedIds : legacyIds;
+        return {
+            id: r.id,
+            publisher_group_id: r.publisher_group_id,
+            publisher_team: r.team_name,
+            publisher_username: await resolveUsername(r.publisher_group_id, r.pub_username, r.pub_ct, keysByVersion),
+            title,
+            description: await tryDecryptField(r.description_ciphertext, keysByVersion, STORE_AAD, ''),
+            html: await tryDecryptField(r.html_ciphertext, keysByVersion, STORE_AAD, ''),
+            category: r.category,
+            accent: r.accent,
+            installs: Number(r.installs || 0),
+            is_owner: r.publisher_group_id === session.group_id,
+            is_installed: installedWidgetIds.length > 0,
+            installed_widget_ids: installedWidgetIds,
+            created_at: r.created_at
+        };
+    }));
+
+    return json({
+        listings,
+        is_admin: session.role === 'ADMIN',
+        can_uninstall: session.role === 'ADMIN' || session.role === 'CAPTAIN'
+    });
 }
 
 async function handlePost(request, env) {
@@ -224,7 +282,7 @@ async function handlePost(request, env) {
         const title = (await tryDecryptField(item.title_ciphertext, keysByVersion, STORE_AAD, 'Installed App')).slice(0, 80);
         const description = (await tryDecryptField(item.description_ciphertext, keysByVersion, STORE_AAD, '')).slice(0, 200);
         const html = await tryDecryptField(item.html_ciphertext, keysByVersion, STORE_AAD, '');
-        const widgetCat = ['TOOL', 'TIMER', 'SCORE', 'CHECKLIST', 'CUSTOM'].includes(item.category) ? item.category : 'TOOL';
+        const widgetCat = mapListingToWidgetCategory(item.category);
         const teamHtmlCt = await encryptField(html, activeAesKey, { keyVersion: activeVersion, aad: `wg:${session.group_id}` });
 
         const ins = await env.DB.prepare(
@@ -232,12 +290,19 @@ async function handlePost(request, env) {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(session.group_id, title, description, widgetCat, item.accent || '#10b981', teamHtmlCt, session.user_id, activeVersion).run();
 
+        const widgetId = Number(ins.meta?.last_row_id);
+        await env.DB.prepare(
+            `INSERT OR REPLACE INTO team_app_installs (group_id, listing_id, widget_id, installed_by_user_id)
+             VALUES (?, ?, ?, ?)`
+        ).bind(session.group_id, listingId, widgetId, session.user_id).run();
+
         await env.DB.prepare(`UPDATE app_store_listings SET installs = installs + 1 WHERE id = ?`).bind(listingId).run();
 
         return json({
             ok: true,
+            listing_id: listingId,
             widget: {
-                id: Number(ins.meta?.last_row_id),
+                id: widgetId,
                 title,
                 description,
                 category: widgetCat,
@@ -245,6 +310,54 @@ async function handlePost(request, env) {
                 html
             }
         }, { status: 201 });
+    }
+
+    if (action === 'uninstall') {
+        if (session.role !== 'ADMIN' && session.role !== 'CAPTAIN') {
+            return json({ error: 'Only team ADMINs or CAPTAINs can uninstall apps from the team dashboard.' }, { status: 403 });
+        }
+        const listingId = Number(parsed.data.listing_id);
+        if (!Number.isInteger(listingId) || listingId <= 0) {
+            return json({ error: 'Invalid listing_id.' }, { status: 400 });
+        }
+
+        const trackedRes = await env.DB.prepare(
+            `SELECT widget_id FROM team_app_installs WHERE group_id = ? AND listing_id = ?`
+        ).bind(session.group_id, listingId).all();
+        let targetIds = (trackedRes.results || []).map((r) => Number(r.widget_id)).filter((n) => n > 0);
+
+        if (!targetIds.length) {
+            // Fallback for legacy apps installed before team_app_installs existed
+            const item = await env.DB.prepare(`SELECT title_ciphertext, category FROM app_store_listings WHERE id = ?`).bind(listingId).first();
+            if (item) {
+                const title = (await tryDecryptField(item.title_ciphertext, keysByVersion, STORE_AAD, '')).trim();
+                const widgetCat = mapListingToWidgetCategory(item.category);
+                if (title) {
+                    const legacyRes = await env.DB.prepare(
+                        `SELECT id FROM team_widgets WHERE group_id = ? AND LOWER(TRIM(title)) = LOWER(TRIM(?)) AND UPPER(TRIM(category)) = ?`
+                    ).bind(session.group_id, title, widgetCat).all();
+                    targetIds = (legacyRes.results || []).map((r) => Number(r.id)).filter((n) => n > 0);
+                }
+            }
+        }
+
+        for (const wid of targetIds) {
+            await env.DB.prepare(`DELETE FROM team_widgets WHERE id = ? AND group_id = ?`).bind(wid, session.group_id).run();
+        }
+        await env.DB.prepare(`DELETE FROM team_app_installs WHERE group_id = ? AND listing_id = ?`).bind(session.group_id, listingId).run();
+
+        if (targetIds.length > 0) {
+            await env.DB.prepare(
+                `UPDATE app_store_listings SET installs = CASE WHEN installs > ? THEN installs - ? ELSE 0 END WHERE id = ?`
+            ).bind(targetIds.length, targetIds.length, listingId).run();
+        }
+
+        return json({
+            ok: true,
+            listing_id: listingId,
+            removed_widget_ids: targetIds,
+            removed_count: targetIds.length
+        });
     }
 
     // Default: publish new HTML tool to the App Store

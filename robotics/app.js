@@ -529,6 +529,7 @@ function switchHubTab(tab) {
     });
 
     if (tab === 'dashboard') {
+        document.getElementById('tab-btn-dashboard')?.classList.remove('has-new-app-cue');
         renderDashboardHome();
         refreshGroupRoster();
         loadDashboardInstalledApps();
@@ -4993,6 +4994,14 @@ async function deleteTeamData() {
 // ----------------------------------------------------------------------------
 // DASHBOARD INSTALLED APPS (from team_widgets / App Store installs)
 // ----------------------------------------------------------------------------
+const appStoreJustInstalledWidgetIds = new Set();
+let appStoreLastInstalledListingId = null;
+
+function setDashboardNewAppCue(active) {
+    const dashBtn = document.getElementById('tab-btn-dashboard');
+    if (dashBtn) dashBtn.classList.toggle('has-new-app-cue', Boolean(active));
+}
+
 async function loadDashboardInstalledApps() {
     const grid = document.getElementById('dash-installed-apps-grid');
     if (!grid || !hubState.user) return;
@@ -5004,28 +5013,89 @@ async function loadDashboardInstalledApps() {
             grid.innerHTML = '<div class="md:col-span-2 glass-well p-4 text-center text-xs text-slate-400">No apps installed yet. Team ADMINs can install sandboxed HTML tools from the <strong>App Store</strong> onto this dashboard.</div>';
             return;
         }
+        const role = String(hubState.user.role || '').toUpperCase();
+        const uid = Number(hubState.user.id || 0);
         grid.innerHTML = '';
-        items.slice(0, 6).forEach((w) => {
+        items.slice(0, 12).forEach((w) => {
+            const isJustInstalled = appStoreJustInstalledWidgetIds.has(Number(w.id));
             const card = document.createElement('div');
-            card.className = 'glass-well p-3 space-y-2';
+            card.className = 'glass-well p-3 space-y-2' + (isJustInstalled ? ' appstore-just-installed' : '');
             card.style.borderColor = `${w.accent || '#10b981'}44`;
-            card.innerHTML = `<div class="flex items-center justify-between gap-2">
-                <div class="min-w-0">
-                    <div class="font-mono-tech text-[10px]" style="color:${escapeHtml(w.accent || '#10b981')}">${escapeHtml(w.category || 'TOOL')}</div>
-                    <div class="text-sm font-bold text-white truncate">${escapeHtml(w.title)}</div>
-                </div>
-            </div>`;
+
+            const top = document.createElement('div');
+            top.className = 'flex items-center justify-between gap-2';
+
+            const meta = document.createElement('div');
+            meta.className = 'min-w-0';
+            const catRow = document.createElement('div');
+            catRow.className = 'flex items-center gap-1.5 font-mono-tech text-[10px]';
+            catRow.style.color = w.accent || '#10b981';
+            catRow.textContent = w.category || 'TOOL';
+            if (isJustInstalled) {
+                const newPill = document.createElement('span');
+                newPill.className = 'appstore-new-badge';
+                newPill.textContent = 'NEW';
+                catRow.appendChild(newPill);
+            }
+            const titleEl = document.createElement('div');
+            titleEl.className = 'text-sm font-bold text-white truncate';
+            titleEl.textContent = w.title || 'Installed App';
+            meta.appendChild(catRow);
+            meta.appendChild(titleEl);
+            top.appendChild(meta);
+
+            const canUninstall = role === 'ADMIN' || role === 'CAPTAIN' || (uid > 0 && Number(w.author_user_id) === uid);
+            if (canUninstall) {
+                const unBtn = document.createElement('button');
+                unBtn.type = 'button';
+                unBtn.className = 'btn-glass px-2.5 py-1 text-[11px] text-rose-300 border-rose-500/35 flex-shrink-0';
+                unBtn.textContent = 'Uninstall';
+                unBtn.addEventListener('click', () => uninstallDashboardApp(w.id, w.title || 'App', card, unBtn));
+                top.appendChild(unBtn);
+            }
+
             const iframe = document.createElement('iframe');
             iframe.className = 'widget-iframe';
             iframe.style.height = '220px';
             iframe.setAttribute('sandbox', 'allow-scripts');
-            iframe.setAttribute('title', w.title);
+            iframe.setAttribute('title', w.title || 'Installed App');
             iframe.srcdoc = String(w.html || '');
+
+            card.appendChild(top);
             card.appendChild(iframe);
             grid.appendChild(card);
         });
     } catch {
         grid.innerHTML = '<div class="md:col-span-2 glass-well p-4 text-center text-xs text-slate-400">Could not load installed apps right now.</div>';
+    }
+}
+
+async function uninstallDashboardApp(widgetId, title, cardEl, btnEl) {
+    if (!confirm(`Uninstall "${title}" from your team Dashboard?`)) return;
+    if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Removing...';
+    }
+    try {
+        const res = await fetch(`/api/widgets?id=${encodeURIComponent(widgetId)}`, {
+            method: 'DELETE',
+            headers: getAuthHeaders()
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Uninstall failed');
+        appStoreJustInstalledWidgetIds.delete(Number(widgetId));
+        if (cardEl) cardEl.classList.add('appstore-card-removing');
+        showHubToast(`Uninstalled "${title}" from your team Dashboard`);
+        window.setTimeout(async () => {
+            await loadDashboardInstalledApps();
+            if (hubState.activeTab === 'appstore') await loadAppStoreListings(false);
+        }, 200);
+    } catch (err) {
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.textContent = 'Uninstall';
+        }
+        showHubToast(err.message || 'Uninstall failed', true);
     }
 }
 
@@ -5177,6 +5247,44 @@ function toggleAppStorePublisher(show) {
     document.getElementById('appstore-publish-form')?.classList.toggle('hidden', !show);
 }
 
+function showAppStoreInstallBanner(title) {
+    const banner = document.getElementById('appstore-install-banner');
+    if (!banner) return;
+    banner.innerHTML = '';
+
+    const msgWrap = document.createElement('div');
+    msgWrap.className = 'flex items-center gap-2.5 text-xs sm:text-sm min-w-0';
+    const dot = document.createElement('span');
+    dot.className = 'status-dot flex-shrink-0';
+    const txt = document.createElement('span');
+    txt.innerHTML = `<strong class="text-emerald-200">Installed!</strong> &ldquo;${escapeHtml(title)}&rdquo; is now live on your team Dashboard.`;
+    msgWrap.appendChild(dot);
+    msgWrap.appendChild(txt);
+
+    const actions = document.createElement('div');
+    actions.className = 'flex items-center gap-2 flex-shrink-0';
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'btn-neon px-3 py-1 text-[11px]';
+    viewBtn.textContent = 'View on Dashboard →';
+    viewBtn.addEventListener('click', () => {
+        banner.classList.add('hidden');
+        switchHubTab('dashboard');
+    });
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn-glass px-2 py-1 text-[11px]';
+    closeBtn.setAttribute('aria-label', 'Dismiss install notice');
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => banner.classList.add('hidden'));
+    actions.appendChild(viewBtn);
+    actions.appendChild(closeBtn);
+
+    banner.appendChild(msgWrap);
+    banner.appendChild(actions);
+    banner.classList.remove('hidden');
+}
+
 async function loadAppStoreListings(showToast = false) {
     const grid = document.getElementById('appstore-grid');
     if (!grid) return;
@@ -5186,40 +5294,74 @@ async function loadAppStoreListings(showToast = false) {
         if (!res.ok) throw new Error(data.error || 'Could not load App Store');
         const listings = data.listings || [];
         const isAdmin = Boolean(data.is_admin);
+        const canUninstall = Boolean(data.can_uninstall || isAdmin);
         if (!listings.length) {
             grid.innerHTML = '<div class="md:col-span-2 liquid-glass p-6 text-center text-sm text-slate-400">No community apps published yet. Click <strong>+ Publish HTML Tool</strong> to share your team&apos;s tool!</div>';
             return;
         }
         grid.innerHTML = '';
+        const flashId = appStoreLastInstalledListingId;
+        appStoreLastInstalledListingId = null;
+
         listings.forEach((item) => {
+            const isInstalled = Boolean(item.is_installed);
+            const justFlashed = flashId !== null && Number(item.id) === Number(flashId);
             const card = document.createElement('div');
-            card.className = 'liquid-glass p-4 space-y-2.5';
-            card.style.borderColor = `${item.accent || '#22d3ee'}44`;
+            card.className = 'liquid-glass p-4 space-y-2.5'
+                + (isInstalled ? ' appstore-card-installed' : '')
+                + (justFlashed ? ' appstore-card-installed-flash' : '');
+            card.style.borderColor = isInstalled ? '' : `${item.accent || '#22d3ee'}44`;
 
             const header = document.createElement('div');
             header.className = 'flex items-start justify-between gap-2';
-            header.innerHTML = `<div class="min-w-0">
-                <div class="font-mono-tech text-[10px]" style="color:${escapeHtml(item.accent || '#22d3ee')}">${escapeHtml(item.category)} · ${item.installs} install${item.installs === 1 ? '' : 's'}</div>
-                <div class="text-base font-bold text-white truncate">${escapeHtml(item.title)}</div>
-                <div class="text-xs text-slate-400 truncate">${escapeHtml(item.description || '')} · by ${escapeHtml(item.publisher_team || item.publisher_group_id)}</div>
-            </div>`;
+
+            const info = document.createElement('div');
+            info.className = 'min-w-0';
+            const metaLine = document.createElement('div');
+            metaLine.className = 'flex flex-wrap items-center gap-1.5 font-mono-tech text-[10px]';
+            metaLine.style.color = item.accent || '#22d3ee';
+            metaLine.textContent = `${item.category} · ${item.installs} install${item.installs === 1 ? '' : 's'}`;
+            if (isInstalled) {
+                const badge = document.createElement('span');
+                badge.className = 'appstore-installed-badge';
+                badge.textContent = '✓ Installed';
+                metaLine.appendChild(badge);
+            }
+            const titleEl = document.createElement('div');
+            titleEl.className = 'text-base font-bold text-white truncate';
+            titleEl.textContent = item.title;
+            const descEl = document.createElement('div');
+            descEl.className = 'text-xs text-slate-400 truncate';
+            descEl.textContent = `${item.description || ''} · by ${item.publisher_team || item.publisher_group_id}`;
+            info.appendChild(metaLine);
+            info.appendChild(titleEl);
+            info.appendChild(descEl);
+            header.appendChild(info);
 
             const actions = document.createElement('div');
-            actions.className = 'flex gap-1.5 flex-shrink-0';
-            if (isAdmin) {
+            actions.className = 'flex flex-wrap justify-end gap-1.5 flex-shrink-0';
+            if (isInstalled && canUninstall) {
+                const unBtn = document.createElement('button');
+                unBtn.type = 'button';
+                unBtn.className = 'btn-glass px-2.5 py-1 text-[11px] text-rose-300 border-rose-500/40';
+                unBtn.textContent = 'Uninstall';
+                unBtn.addEventListener('click', () => uninstallAppStoreListing(item.id, item.title, unBtn, card));
+                actions.appendChild(unBtn);
+            } else if (isAdmin) {
                 const instBtn = document.createElement('button');
                 instBtn.type = 'button';
                 instBtn.className = 'btn-neon px-3 py-1 text-[11px]';
                 instBtn.textContent = 'Install';
-                instBtn.onclick = () => installAppStoreListing(item.id);
+                instBtn.addEventListener('click', () => installAppStoreListing(item.id, instBtn));
                 actions.appendChild(instBtn);
             }
             if (item.is_owner && isAdmin) {
                 const delBtn = document.createElement('button');
                 delBtn.type = 'button';
-                delBtn.className = 'btn-glass px-2.5 py-1 text-[11px] text-rose-300 border-rose-500/35';
-                delBtn.textContent = 'Remove';
-                delBtn.onclick = () => deleteAppStoreListing(item.id);
+                delBtn.className = 'btn-glass px-2.5 py-1 text-[11px] text-slate-300 border-white/15';
+                delBtn.textContent = 'Unpublish';
+                delBtn.title = 'Unpublish from global App Store';
+                delBtn.addEventListener('click', () => deleteAppStoreListing(item.id));
                 actions.appendChild(delBtn);
             }
             header.appendChild(actions);
@@ -5267,7 +5409,11 @@ async function publishToAppStore(e) {
     }
 }
 
-async function installAppStoreListing(listingId) {
+async function installAppStoreListing(listingId, btnEl) {
+    if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.innerHTML = '<span class="appstore-btn-spinner" aria-hidden="true"></span>Installing...';
+    }
     try {
         const res = await fetch('/api/appstore', {
             method: 'POST',
@@ -5276,22 +5422,61 @@ async function installAppStoreListing(listingId) {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Install failed');
-        showHubToast(`Installed "${data.widget?.title}" onto your team Dashboard!`);
+        const appTitle = data.widget?.title || 'App';
+        appStoreLastInstalledListingId = Number(listingId);
+        if (data.widget?.id) appStoreJustInstalledWidgetIds.add(Number(data.widget.id));
+        setDashboardNewAppCue(true);
+        showAppStoreInstallBanner(appTitle);
+        showHubToast(`✓ Installed "${appTitle}" onto your team Dashboard!`);
         await loadAppStoreListings(false);
         await loadDashboardInstalledApps();
     } catch (err) {
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.textContent = 'Install';
+        }
         showHubToast(err.message || 'Install failed', true);
     }
 }
 
+async function uninstallAppStoreListing(listingId, title, btnEl, cardEl) {
+    if (!confirm(`Uninstall "${title}" from your team Dashboard?`)) return;
+    if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Removing...';
+    }
+    try {
+        const res = await fetch('/api/appstore', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({ action: 'uninstall', listing_id: listingId })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Uninstall failed');
+        (data.removed_widget_ids || []).forEach((wid) => appStoreJustInstalledWidgetIds.delete(Number(wid)));
+        if (cardEl) cardEl.classList.remove('appstore-card-installed', 'appstore-card-installed-flash');
+        const banner = document.getElementById('appstore-install-banner');
+        if (banner && !banner.classList.contains('hidden')) banner.classList.add('hidden');
+        showHubToast(`Uninstalled "${title}" from your team Dashboard`);
+        await loadAppStoreListings(false);
+        await loadDashboardInstalledApps();
+    } catch (err) {
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.textContent = 'Uninstall';
+        }
+        showHubToast(err.message || 'Uninstall failed', true);
+    }
+}
+
 async function deleteAppStoreListing(listingId) {
-    if (!confirm('Remove this tool from the App Store?')) return;
+    if (!confirm('Remove this tool from the global App Store? Teams that already installed it will keep their copy.')) return;
     try {
         const res = await fetch(`/api/appstore?id=${encodeURIComponent(listingId)}`, { method: 'DELETE', headers: getAuthHeaders() });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Delete failed');
         await loadAppStoreListings(false);
-        showHubToast('Removed from App Store');
+        showHubToast('Unpublished from App Store');
     } catch (err) {
         showHubToast(err.message || 'Delete failed', true);
     }

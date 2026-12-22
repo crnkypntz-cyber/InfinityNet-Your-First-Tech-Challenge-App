@@ -498,7 +498,7 @@ async function handlePost(request, env) {
             } catch {
                 deleted.chat_channels = 0;
             }
-            for (const extraTbl of ['frc_notes', 'team_frc_config']) {
+            for (const extraTbl of ['frc_notes', 'team_frc_config', 'team_app_installs']) {
                 try {
                     const eRes = await env.DB.prepare(`DELETE FROM ${extraTbl} WHERE group_id = ?`).bind(session.group_id).run();
                     deleted[extraTbl] = Number(eRes.meta?.changes || 0);
