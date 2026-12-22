@@ -20,7 +20,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
 
     <!-- Shared Liquid Glass Stylesheet -->
-    <link rel="stylesheet" href="/styles.css?v=20261222e">
+    <link rel="stylesheet" href="/styles.css?v=20261222f">
 </head>
 <body class="hacker-glass-body flex flex-col">
     <div class="fx-aurora" aria-hidden="true">
@@ -2183,6 +2183,7 @@
                 </div>
             </div>
             <div class="flex items-center gap-2 flex-shrink-0">
+                <button type="button" id="app-fullscreen-fps-btn" class="btn-glass appstore-pin-btn is-pinned px-2.5 py-1.5 text-[11px] font-mono-tech" title="Locks requestAnimationFrame to 60 FPS so apps run at normal 1x speed on 90Hz/120Hz/144Hz displays">60 FPS Lock</button>
                 <button type="button" id="app-fullscreen-pin-btn" class="hidden btn-glass appstore-pin-btn px-3 py-1.5 text-xs">Pin to Sidebar</button>
                 <button type="button" id="app-fullscreen-close-btn" class="btn-glass px-3 py-1.5 text-xs">Close (Esc)</button>
             </div>
@@ -2324,7 +2325,7 @@
     <div id="hub-toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
     <!-- Robotics Hub Client Logic -->
-    <script src="/robotics/app.js?v=20261222b"></script>
+    <script src="/robotics/app.js?v=20261222c"></script>
     <!-- FRC Upgrade Module: Pit Kiosk DnD, Quick FRC Notes, FRC Stats Lookup -->
     <script src="/robotics/frc-upgrade.js?v=20261221b"></script>
     <!-- Left Sidebar Navigation: Collapsible Sub-Menus & Mobile Drawer -->

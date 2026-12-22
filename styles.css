@@ -3955,6 +3955,17 @@ body.pit-kiosk-active #hub-sidebar-backdrop {
     }
 }
 
+/* Pause parent ambient animations while a fullscreen app is running */
+body.app-fullscreen-open::before,
+body.app-fullscreen-open::after,
+body.app-fullscreen-open .fx-aurora-orb,
+body.app-fullscreen-open .liquid-glass-header::after,
+body.app-fullscreen-open .fx-glow-border::after,
+body.app-fullscreen-open .fx-scanline-wrap::before {
+    animation-play-state: paused !important;
+}
+
+
 
 
 

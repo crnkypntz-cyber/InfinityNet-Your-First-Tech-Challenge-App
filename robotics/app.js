@@ -4843,7 +4843,7 @@ function renderWidgetsGrid() {
         iframe.className = 'widget-iframe';
         iframe.setAttribute('sandbox', 'allow-scripts');
         iframe.setAttribute('title', w.title);
-        iframe.srcdoc = String(w.html || '');
+        assignSandboxedAppSrcdoc(iframe, String(w.html || ''));
 
         card.appendChild(header);
         card.appendChild(iframe);
@@ -5190,11 +5190,71 @@ function syncFullscreenPinButton() {
     pinBtn.textContent = pinned ? 'Pinned in Sidebar' : 'Pin to Sidebar';
 }
 
+const APP_IFRAME_RAF60_SHIM = `<script>(function(){if(window.__infinityNetRaf60Patched)return;window.__infinityNetRaf60Patched=true;var nRAF=window.requestAnimationFrame&&window.requestAnimationFrame.bind(window);var nCAF=window.cancelAnimationFrame&&window.cancelAnimationFrame.bind(window);if(!nRAF)return;var STEP=1000/60,TOL=1.25,nextId=1,queue=new Map(),rafId=0,last=null,acc=0;function tick(now){rafId=0;if(queue.size===0){last=null;acc=0;return;}if(last===null){last=now;acc=STEP;}else{var dt=now-last;last=now;if(dt<0||dt>100)dt=STEP;acc+=dt;}if(acc+TOL>=STEP){acc-=STEP;if(acc>STEP)acc=0;if(acc<-TOL)acc=-TOL;var batch=Array.from(queue.values());queue.clear();for(var i=0;i<batch.length;i++){try{batch[i](now);}catch(e){setTimeout(function(err){throw err;},0,e);}}}if(queue.size>0&&!rafId){rafId=nRAF(tick);}}function pRAF(cb){if(typeof cb!=='function')return 0;var id=nextId++;queue.set(id,cb);if(!rafId){rafId=nRAF(tick);}return id;}function pCAF(id){queue.delete(id);if(queue.size===0&&rafId){if(nCAF)nCAF(rafId);rafId=0;last=null;acc=0;}}window.requestAnimationFrame=pRAF;window.cancelAnimationFrame=pCAF;if('webkitRequestAnimationFrame' in window)window.webkitRequestAnimationFrame=pRAF;if('webkitCancelAnimationFrame' in window)window.webkitCancelAnimationFrame=pCAF;})();<\\/script>`.replace('<\\/script>', '</' + 'script>');
+
+function wrapSandboxedAppHtml(rawHtml, { lock60Fps = true } = {}) {
+    const html = String(rawHtml || '');
+    if (!lock60Fps || !html.trim()) return html;
+    if (html.includes('__infinityNetRaf60Patched')) return html;
+    if (/<head(?:\s[^>]*)?>/i.test(html)) {
+        return html.replace(/<head(?:\s[^>]*)?>/i, (m) => m + APP_IFRAME_RAF60_SHIM);
+    }
+    if (/<html(?:\s[^>]*)?>/i.test(html)) {
+        return html.replace(/<html(?:\s[^>]*)?>/i, (m) => m + '<head>' + APP_IFRAME_RAF60_SHIM + '</head>');
+    }
+    if (/^\s*<!doctype[^>]*>/i.test(html)) {
+        return html.replace(/^\s*<!doctype[^>]*>/i, (m) => m + APP_IFRAME_RAF60_SHIM);
+    }
+    return APP_IFRAME_RAF60_SHIM + html;
+}
+
+function assignSandboxedAppSrcdoc(iframe, rawHtml, { lock60Fps = true } = {}) {
+    if (!iframe) return;
+    const wrapped = wrapSandboxedAppHtml(rawHtml, { lock60Fps });
+    if (iframe.classList.contains('widget-iframe') && document.body.classList.contains('app-fullscreen-open')) {
+        iframe.dataset.suspendedSrcdoc = wrapped;
+        iframe.srcdoc = '';
+        return;
+    }
+    delete iframe.dataset.suspendedSrcdoc;
+    iframe.srcdoc = wrapped;
+}
+
+function suspendBackgroundAppIframes() {
+    document.querySelectorAll('iframe.widget-iframe').forEach((f) => {
+        if (!f.dataset.suspendedSrcdoc && f.srcdoc) {
+            f.dataset.suspendedSrcdoc = f.srcdoc;
+            f.srcdoc = '';
+        }
+    });
+}
+
+function resumeBackgroundAppIframes() {
+    document.querySelectorAll('iframe.widget-iframe').forEach((f) => {
+        if (f.dataset.suspendedSrcdoc) {
+            f.srcdoc = f.dataset.suspendedSrcdoc;
+            delete f.dataset.suspendedSrcdoc;
+        }
+    });
+}
+
+function syncFullscreenFpsButton() {
+    const fpsBtn = document.getElementById('app-fullscreen-fps-btn');
+    if (!fpsBtn || !activeFullscreenApp) return;
+    const locked = activeFullscreenApp.lock60Fps !== false;
+    fpsBtn.classList.toggle('is-pinned', locked);
+    fpsBtn.textContent = locked ? '60 FPS Lock' : 'Native Hz';
+    fpsBtn.title = locked
+        ? '60 FPS lock active (prevents 1.5-2x speed on 90Hz/120Hz/144Hz screens). Click for Native Hz.'
+        : 'Running at native display refresh rate. Click to lock at 60 FPS.';
+}
+
 function bindFullscreenModalListeners() {
     if (fullscreenListenersBound) return;
     fullscreenListenersBound = true;
     const closeBtn = document.getElementById('app-fullscreen-close-btn');
     const pinBtn = document.getElementById('app-fullscreen-pin-btn');
+    const fpsBtn = document.getElementById('app-fullscreen-fps-btn');
     if (closeBtn) closeBtn.addEventListener('click', closeAppFullscreen);
     if (pinBtn) {
         pinBtn.addEventListener('click', () => {
@@ -5202,6 +5262,18 @@ function bindFullscreenModalListeners() {
             togglePinAppToSidebar(activeFullscreenApp);
             if (hubState.activeTab === 'dashboard') loadDashboardInstalledApps();
             if (hubState.activeTab === 'appstore') loadAppStoreListings(false);
+        });
+    }
+    if (fpsBtn) {
+        fpsBtn.addEventListener('click', () => {
+            if (!activeFullscreenApp) return;
+            activeFullscreenApp.lock60Fps = !activeFullscreenApp.lock60Fps;
+            syncFullscreenFpsButton();
+            const iframe = document.getElementById('app-fullscreen-iframe');
+            if (iframe) {
+                assignSandboxedAppSrcdoc(iframe, activeFullscreenApp.html || '', { lock60Fps: activeFullscreenApp.lock60Fps });
+            }
+            showHubToast(activeFullscreenApp.lock60Fps ? '60 FPS lock enabled (1x speed)' : 'Switched to native display refresh rate');
         });
     }
     document.addEventListener('keydown', (ev) => {
@@ -5227,8 +5299,13 @@ function openAppFullscreen(appInfo) {
         widgetId: appInfo.widgetId ? Number(appInfo.widgetId) : null,
         title: String(appInfo.title || 'App'),
         category: String(appInfo.category || 'TOOL'),
-        accent: String(appInfo.accent || '#10b981')
+        accent: String(appInfo.accent || '#10b981'),
+        html: String(appInfo.html || ''),
+        lock60Fps: true
     };
+
+    document.body.classList.add('app-fullscreen-open');
+    suspendBackgroundAppIframes();
 
     if (titleEl) titleEl.textContent = activeFullscreenApp.title;
     if (catEl) {
@@ -5239,9 +5316,10 @@ function openAppFullscreen(appInfo) {
     }
     if (subEl) subEl.textContent = appInfo.subtitle || 'Sandboxed HTML App';
     iframe.setAttribute('title', activeFullscreenApp.title);
-    iframe.srcdoc = String(appInfo.html || '');
+    assignSandboxedAppSrcdoc(iframe, activeFullscreenApp.html, { lock60Fps: activeFullscreenApp.lock60Fps });
 
     syncFullscreenPinButton();
+    syncFullscreenFpsButton();
     modal.classList.remove('hidden');
 }
 
@@ -5251,6 +5329,8 @@ function closeAppFullscreen() {
     if (modal) modal.classList.add('hidden');
     if (iframe) iframe.srcdoc = '';
     activeFullscreenApp = null;
+    document.body.classList.remove('app-fullscreen-open');
+    resumeBackgroundAppIframes();
 }
 
 function setDashboardNewAppCue(active) {
@@ -5378,7 +5458,7 @@ async function loadDashboardInstalledApps() {
             iframe.style.height = '220px';
             iframe.setAttribute('sandbox', 'allow-scripts');
             iframe.setAttribute('title', w.title || 'Installed App');
-            iframe.srcdoc = String(w.html || '');
+            assignSandboxedAppSrcdoc(iframe, String(w.html || ''));
 
             card.appendChild(top);
             card.appendChild(iframe);
@@ -5730,7 +5810,7 @@ async function loadAppStoreListings(showToast = false) {
             iframe.className = 'widget-iframe';
             iframe.setAttribute('sandbox', 'allow-scripts');
             iframe.setAttribute('title', item.title);
-            iframe.srcdoc = String(item.html || '');
+            assignSandboxedAppSrcdoc(iframe, String(item.html || ''));
 
             card.appendChild(header);
             card.appendChild(iframe);
