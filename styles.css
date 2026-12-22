@@ -2750,6 +2750,544 @@ nav {
     color: #ecfdf5;
 }
 
+/* ============================================================================
+   ENHANCED ANIMATIONS & VISUAL EFFECTS (CSS-only, strict-CSP safe, 0 KB JS)
+   ============================================================================ */
+
+@property --fx-angle {
+    syntax: '<angle>';
+    initial-value: 0deg;
+    inherits: false;
+}
+
+/* Keyframes */
+@keyframes fxAuroraFloatA {
+    0% {
+        transform: translate3d(-4%, -2%, 0) scale(1);
+        opacity: 0.45;
+    }
+    50% {
+        transform: translate3d(6%, 5%, 0) scale(1.12);
+        opacity: 0.72;
+    }
+    100% {
+        transform: translate3d(-2%, 8%, 0) scale(1.04);
+        opacity: 0.5;
+    }
+}
+
+@keyframes fxAuroraFloatB {
+    0% {
+        transform: translate3d(4%, 2%, 0) scale(1.05);
+        opacity: 0.35;
+    }
+    50% {
+        transform: translate3d(-5%, -4%, 0) scale(0.95);
+        opacity: 0.62;
+    }
+    100% {
+        transform: translate3d(2%, 6%, 0) scale(1.1);
+        opacity: 0.4;
+    }
+}
+
+@keyframes fxGridDrift {
+    0% {
+        background-position: 0 0;
+    }
+    100% {
+        background-position: 48px 48px;
+    }
+}
+
+@keyframes fxBorderRotate {
+    to {
+        --fx-angle: 360deg;
+    }
+}
+
+@keyframes fxGradientShift {
+    0% {
+        background-position: 0% 50%;
+    }
+    50% {
+        background-position: 100% 50%;
+    }
+    100% {
+        background-position: 0% 50%;
+    }
+}
+
+@keyframes fxSheenSweep {
+    0% {
+        transform: translate3d(-140%, 0, 0) skewX(-22deg);
+    }
+    100% {
+        transform: translate3d(260%, 0, 0) skewX(-22deg);
+    }
+}
+
+@keyframes fxScanline {
+    0% {
+        transform: translate3d(0, -100%, 0);
+        opacity: 0;
+    }
+    20% {
+        opacity: 0.45;
+    }
+    80% {
+        opacity: 0.45;
+    }
+    100% {
+        transform: translate3d(0, 420%, 0);
+        opacity: 0;
+    }
+}
+
+@keyframes fxHeaderGlow {
+    0% {
+        transform: translate3d(-100%, 0, 0);
+        opacity: 0;
+    }
+    35% {
+        opacity: 0.85;
+    }
+    65% {
+        opacity: 0.85;
+    }
+    100% {
+        transform: translate3d(100%, 0, 0);
+        opacity: 0;
+    }
+}
+
+@keyframes fxScrollProgress {
+    from {
+        transform: scaleX(0);
+    }
+    to {
+        transform: scaleX(1);
+    }
+}
+
+@keyframes fxFloatGentle {
+    0%, 100% {
+        transform: translate3d(0, 0, 0);
+    }
+    50% {
+        transform: translate3d(0, -4px, 0);
+    }
+}
+
+@keyframes fxTabViewEnter {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 12px, 0) scale(0.994);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+}
+
+@keyframes fxRowSlideIn {
+    from {
+        opacity: 0;
+        transform: translate3d(-10px, 0, 0);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+    }
+}
+
+@keyframes fxStatusRipple {
+    0% {
+        transform: scale(1);
+        opacity: 0.8;
+    }
+    70% {
+        transform: scale(2.6);
+        opacity: 0;
+    }
+    100% {
+        transform: scale(2.6);
+        opacity: 0;
+    }
+}
+
+/* Subtle drifting cyber-grid overlay behind content */
+body.app-body::after,
+body.hacker-glass-body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background-image:
+        linear-gradient(to right, rgba(52, 211, 153, 0.035) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(52, 211, 153, 0.035) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 85% 65% at 50% 25%, #000 10%, transparent 78%);
+    -webkit-mask-image: radial-gradient(ellipse 85% 65% at 50% 25%, #000 10%, transparent 78%);
+    animation: fxGridDrift 28s linear infinite;
+}
+
+/* Floating aurora orbs layer */
+.fx-aurora {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    overflow: hidden;
+}
+
+.fx-aurora-orb {
+    position: absolute;
+    border-radius: 9999px;
+    filter: blur(68px);
+    will-change: transform, opacity;
+}
+
+.fx-aurora-orb--a {
+    width: min(52vw, 620px);
+    height: min(52vw, 620px);
+    top: -16vh;
+    left: -8vw;
+    background: radial-gradient(circle, rgba(16, 185, 129, 0.22) 0%, rgba(52, 211, 153, 0.08) 45%, transparent 72%);
+    animation: fxAuroraFloatA 19s ease-in-out infinite alternate;
+}
+
+.fx-aurora-orb--b {
+    width: min(46vw, 540px);
+    height: min(46vw, 540px);
+    top: 12vh;
+    right: -10vw;
+    background: radial-gradient(circle, rgba(56, 189, 248, 0.16) 0%, rgba(16, 185, 129, 0.07) 48%, transparent 74%);
+    animation: fxAuroraFloatB 24s ease-in-out infinite alternate;
+}
+
+.fx-aurora-orb--c {
+    width: min(42vw, 480px);
+    height: min(42vw, 480px);
+    bottom: -18vh;
+    left: 30vw;
+    background: radial-gradient(circle, rgba(52, 211, 153, 0.14) 0%, rgba(16, 185, 129, 0.04) 50%, transparent 72%);
+    animation: fxAuroraFloatA 27s ease-in-out infinite alternate-reverse;
+}
+
+/* Keep interactive layers cleanly above ambient backdrop */
+.site-header,
+.site-main,
+.site-footer,
+header.liquid-glass-header,
+main.flex-1 {
+    position: relative;
+    z-index: 1;
+}
+
+/* Scroll-linked reading progress bar on landing page */
+.fx-scroll-progress {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    z-index: 60;
+    pointer-events: none;
+    transform-origin: 0 50%;
+    transform: scaleX(0);
+    background: linear-gradient(90deg, #10b981 0%, #34d399 45%, #38bdf8 80%, #a7f3d0 100%);
+    box-shadow: 0 0 10px rgba(52, 211, 153, 0.65);
+}
+
+@supports (animation-timeline: scroll()) {
+    @media (prefers-reduced-motion: no-preference) {
+        .fx-scroll-progress {
+            animation: fxScrollProgress linear both;
+            animation-timeline: scroll(root block);
+        }
+    }
+}
+
+/* Header bottom specular shimmer beam */
+.liquid-glass-header {
+    overflow: hidden;
+}
+
+.liquid-glass-header::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 1px;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent 0%, rgba(52, 211, 153, 0.75) 50%, transparent 100%);
+    animation: fxHeaderGlow 6.5s ease-in-out infinite;
+}
+
+/* Animated gradient text */
+.fx-gradient-text {
+    background: linear-gradient(110deg, #34d399 0%, #a7f3d0 28%, #38bdf8 55%, #10b981 78%, #34d399 100%);
+    background-size: 240% 240%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: fxGradientShift 8s ease-in-out infinite;
+}
+
+/* Subtle glossy sheen sweep on primary buttons */
+.btn-primary::after,
+.btn-neon::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 45%;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.36), transparent);
+    transform: translate3d(-160%, 0, 0) skewX(-22deg);
+    opacity: 0;
+}
+
+.btn-primary:hover::after,
+.btn-neon:hover::after {
+    opacity: 1;
+    animation: fxSheenSweep 720ms var(--ease-out-expo) 1;
+}
+
+.btn-primary:active,
+.btn-neon:active {
+    transform: scale(0.975);
+}
+
+/* Rotating luminous border aura for spotlight panels */
+.fx-glow-border {
+    position: relative;
+}
+
+.fx-glow-border::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    padding: 1px;
+    border-radius: inherit;
+    pointer-events: none;
+    background: conic-gradient(
+        from var(--fx-angle),
+        transparent 0deg,
+        transparent 220deg,
+        rgba(52, 211, 153, 0.55) 285deg,
+        rgba(56, 189, 248, 0.45) 325deg,
+        transparent 360deg
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    opacity: 0.72;
+    animation: fxBorderRotate 11s linear infinite;
+}
+
+/* Floating ambient motion & scanline accent for overview card */
+.fx-float {
+    animation: fxFloatGentle 6.5s ease-in-out infinite;
+}
+
+.fx-scanline-wrap {
+    position: relative;
+    overflow: hidden;
+}
+
+.fx-scanline-wrap::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 22%;
+    pointer-events: none;
+    background: linear-gradient(180deg, transparent 0%, rgba(52, 211, 153, 0.08) 50%, transparent 100%);
+    animation: fxScanline 7.5s ease-in-out infinite;
+    z-index: 0;
+}
+
+/* Status dot enhanced radar ping */
+.status-dot {
+    position: relative;
+}
+
+.status-dot::after {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: 9999px;
+    border: 1px solid rgba(52, 211, 153, 0.75);
+    pointer-events: none;
+    animation: fxStatusRipple 2.4s var(--ease-out-expo) infinite;
+}
+
+/* Landing page hero/overview staggered micro-entrances */
+.overview-list .overview-row {
+    animation: fxRowSlideIn 520ms var(--ease-out-expo) both;
+}
+.overview-list .overview-row:nth-child(1) { animation-delay: 140ms; }
+.overview-list .overview-row:nth-child(2) { animation-delay: 220ms; }
+.overview-list .overview-row:nth-child(3) { animation-delay: 300ms; }
+.overview-list .overview-row:nth-child(4) { animation-delay: 380ms; }
+
+.brand-mark {
+    transition: transform 420ms var(--ease-out-expo), box-shadow 320ms var(--ease-out-expo);
+}
+.brand:hover .brand-mark {
+    transform: rotate(12deg) scale(1.06);
+    box-shadow: 0 0 18px rgba(52, 211, 153, 0.35);
+}
+
+/* Enhanced hover sheen + lift on landing cards & hub cards */
+.pain-card,
+.roadmap-card,
+.stat-item,
+.showcase-row {
+    transition:
+        transform 320ms var(--ease-out-expo),
+        border-color 280ms var(--ease-out-expo),
+        box-shadow 320ms var(--ease-out-expo);
+}
+
+.pain-card:hover,
+.roadmap-card:hover,
+.stat-item:hover {
+    transform: translate3d(0, -4px, 0);
+    border-color: rgba(52, 211, 153, 0.36);
+    box-shadow:
+        0 18px 38px -20px rgba(0, 0, 0, 0.85),
+        0 0 22px -8px rgba(16, 185, 129, 0.28);
+}
+
+.showcase-row:hover {
+    border-color: rgba(52, 211, 153, 0.3);
+    box-shadow:
+        0 24px 48px -24px rgba(0, 0, 0, 0.9),
+        0 0 28px -12px rgba(16, 185, 129, 0.24);
+}
+
+/* Hub tab view smooth transition when switching tabs */
+section[id^="hub-view-"]:not(.hidden) {
+    animation: fxTabViewEnter 340ms var(--ease-out-expo) both;
+}
+
+/* Hub launcher cards & chips elevated feedback */
+.gemini-launcher-card {
+    position: relative;
+    overflow: hidden;
+    transition:
+        transform 260ms var(--ease-out-expo),
+        border-color 240ms var(--ease-out-expo),
+        box-shadow 260ms var(--ease-out-expo);
+}
+
+.gemini-launcher-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(120deg, transparent 20%, rgba(52, 211, 153, 0.12) 50%, transparent 80%);
+    transform: translate3d(-120%, 0, 0);
+    transition: transform 620ms var(--ease-out-expo);
+}
+
+.gemini-launcher-card:hover {
+    transform: translate3d(0, -3px, 0);
+    box-shadow:
+        0 14px 30px -16px rgba(0, 0, 0, 0.85),
+        0 0 20px -6px rgba(16, 185, 129, 0.32);
+}
+
+.gemini-launcher-card:hover::after {
+    transform: translate3d(120%, 0, 0);
+}
+
+.gemini-chip {
+    transition:
+        transform 200ms var(--ease-out-expo),
+        border-color 200ms ease,
+        background-color 200ms ease,
+        box-shadow 200ms ease;
+}
+
+.gemini-chip:hover {
+    transform: translate3d(0, -2px, 0);
+    box-shadow: 0 6px 16px -6px rgba(16, 185, 129, 0.35);
+}
+
+.gemini-chip:active {
+    transform: translate3d(0, 0, 0) scale(0.97);
+}
+
+.gemini-prompt-shell {
+    transition:
+        border-color 260ms var(--ease-out-expo),
+        box-shadow 300ms var(--ease-out-expo),
+        transform 260ms var(--ease-out-expo);
+}
+
+.gemini-prompt-shell:focus-within {
+    transform: translate3d(0, -1px, 0);
+    box-shadow:
+        0 0 0 1px rgba(52, 211, 153, 0.45),
+        0 18px 42px -18px rgba(16, 185, 129, 0.38);
+}
+
+/* Status pill subtle shimmer */
+.status-pill {
+    position: relative;
+    overflow: hidden;
+}
+
+.status-pill::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 40%;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(52, 211, 153, 0.18), transparent);
+    animation: fxSheenSweep 5.5s ease-in-out infinite;
+}
+
+/* Respect user's Glow Off theme toggle */
+:root[data-glow="off"] .fx-aurora,
+:root[data-glow="off"] .fx-scroll-progress,
+:root[data-glow="off"] .fx-glow-border::after,
+:root[data-glow="off"] .liquid-glass-header::after,
+:root[data-glow="off"] .fx-scanline-wrap::before {
+    display: none !important;
+}
+
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+    body.app-body::after,
+    body.hacker-glass-body::after,
+    .fx-aurora-orb,
+    .fx-scroll-progress,
+    .liquid-glass-header::after,
+    .fx-gradient-text,
+    .fx-glow-border::after,
+    .fx-float,
+    .fx-scanline-wrap::before,
+    .status-dot::after,
+    .status-pill::after,
+    .overview-list .overview-row,
+    section[id^="hub-view-"]:not(.hidden) {
+        animation: none !important;
+    }
+
+    .fx-scroll-progress {
+        display: none;
+    }
+}
+
+
 
 
 
