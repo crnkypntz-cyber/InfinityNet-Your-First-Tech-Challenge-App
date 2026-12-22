@@ -8,6 +8,94 @@
 // ============================================================================
 
 const UPSTREAM_TIMEOUT_MS = 8000;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const AES_IV_BYTES = 12;
+const AES_GCM_TAG_BYTES = 16;
+const ENVELOPE_REGEX = /^v\d+:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/;
+
+function base64ToBytes(b64) {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+}
+
+async function sha256Hex(text) {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
+    let hex = '';
+    for (const b of digest) hex += b.toString(16).padStart(2, '0');
+    return hex;
+}
+
+function isEncryptedEnvelope(value) {
+    if (typeof value !== 'string' || !ENVELOPE_REGEX.test(value)) return false;
+    const parts = value.split(':');
+    try {
+        return base64ToBytes(parts[1]).byteLength === AES_IV_BYTES &&
+               base64ToBytes(parts[2]).byteLength >= AES_GCM_TAG_BYTES;
+    } catch {
+        return false;
+    }
+}
+
+async function importAesKey(base64Secret) {
+    const raw = base64ToBytes(String(base64Secret || '').trim());
+    if (raw.byteLength !== 32) return null;
+    return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['decrypt']);
+}
+
+async function resolveTeamTbaKey(request, env) {
+    // 1. Check authenticated team's encrypted key in D1 (no secrets file needed)
+    try {
+        const direct = request.headers.get('X-Session-Token');
+        const auth = request.headers.get('Authorization') || '';
+        const token = (direct && direct.trim())
+            ? direct.trim()
+            : (auth.startsWith('Bearer ') ? auth.slice(7).trim() : null);
+
+        if (token && /^[A-Za-z0-9_-]{43}$/.test(token) && env?.DB && env?.DATA_ENCRYPTION_KEY) {
+            const tokenHash = await sha256Hex(token);
+            const user = await env.DB.prepare(
+                `SELECT u.group_id
+                 FROM sessions s
+                 JOIN users u ON u.id = s.user_id AND u.group_id = s.group_id
+                 WHERE s.token_hash = ? AND s.revoked_at IS NULL
+                   AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
+            ).bind(tokenHash).first();
+
+            if (user?.group_id) {
+                const row = await env.DB.prepare(
+                    `SELECT tba_api_key_ciphertext FROM team_frc_config WHERE group_id = ?`
+                ).bind(user.group_id).first().catch(() => null);
+
+                if (row?.tba_api_key_ciphertext && isEncryptedEnvelope(row.tba_api_key_ciphertext)) {
+                    const parts = row.tba_api_key_ciphertext.split(':');
+                    const ver = Number(parts[0].slice(1));
+                    const secret = ver === 1 ? env.DATA_ENCRYPTION_KEY : env[`DATA_ENCRYPTION_KEY_V${ver}`];
+                    const aesKey = secret ? await importAesKey(secret) : null;
+                    if (aesKey) {
+                        const params = {
+                            name: 'AES-GCM',
+                            iv: base64ToBytes(parts[1]),
+                            additionalData: encoder.encode(`frc_config:${user.group_id}`)
+                        };
+                        const pt = await crypto.subtle.decrypt(params, aesKey, base64ToBytes(parts[2]));
+                        const decoded = decoder.decode(pt).trim();
+                        if (decoded) return { key: decoded, source: 'team' };
+                    }
+                }
+            }
+        }
+    } catch {
+        // Fall through to optional env fallback
+    }
+
+    // 2. Optional server-level fallback if set
+    const envKey = String(env?.TBA_API_KEY || '').trim();
+    if (envKey) return { key: envKey, source: 'server' };
+    return { key: '', source: 'none' };
+}
 
 function jsonResponse(payload, status = 200, maxAge = 120) {
     return new Response(JSON.stringify(payload), {
@@ -110,7 +198,8 @@ export async function onRequestGet(context) {
         fetchJsonSafe(`${statboticsBase}/team_year/${encodeURIComponent(teamNumber)}/${encodeURIComponent(year)}`)
     ];
 
-    const tbaKey = String(env?.TBA_API_KEY || '').trim();
+    const resolvedTba = await resolveTeamTbaKey(request, env);
+    const tbaKey = resolvedTba.key;
     const tbaHeaders = tbaKey ? { 'X-TBA-Auth-Key': tbaKey } : null;
     if (tbaHeaders) {
         const tbaBase = 'https://www.thebluealliance.com/api/v3';
@@ -142,10 +231,11 @@ export async function onRequestGet(context) {
     let tbaBestRank = null;
     let tbaStatus = {
         configured: Boolean(tbaKey),
+        source: resolvedTba.source,
         ok: false,
         message: tbaKey
             ? 'Unable to reach The Blue Alliance API right now.'
-            : 'TBA_API_KEY is not configured. Add TBA_API_KEY in Cloudflare Pages Secrets to enable live TBA ranks and match schedules.'
+            : 'No team TBA API key set yet. Add it in Settings → Team TBA API Config (or paste a simple JSON config) to enable live TBA ranks and matches—no Cloudflare secrets file needed.'
     };
 
     if (tbaHeaders) {
@@ -154,7 +244,7 @@ export async function onRequestGet(context) {
         const tbaMatchesRes = results[4];
 
         if (tbaEventsRes.ok || tbaStatusesRes.ok || tbaMatchesRes.ok) {
-            tbaStatus = { configured: true, ok: true, message: null };
+            tbaStatus = { configured: true, source: resolvedTba.source, ok: true, message: null };
             const eventsList = tbaEventsRes.ok && Array.isArray(tbaEventsRes.data) ? tbaEventsRes.data : [];
             const statusesMap = tbaStatusesRes.ok && tbaStatusesRes.data && typeof tbaStatusesRes.data === 'object'
                 ? tbaStatusesRes.data
@@ -247,5 +337,5 @@ export async function onRequestGet(context) {
             events: tbaEvents,
             matches: tbaMatches
         }
-    });
+    }, 200, resolvedTba.source === 'team' ? 0 : 120);
 }

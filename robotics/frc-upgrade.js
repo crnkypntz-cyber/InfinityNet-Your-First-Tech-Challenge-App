@@ -1166,8 +1166,9 @@
                     '</div>'
                 );
             }).join('') + '</div>'
-            : '<div class="glass-well p-4 font-mono-tech text-xs text-emerald-300/70">' +
-                (tba.configured ? 'No TBA match data found for this season.' : 'Add TBA_API_KEY in Cloudflare Pages Secrets to pull live TBA match scores and schedule.') +
+            : '<div class="glass-well p-4 font-mono-tech text-xs text-emerald-300/70 space-y-2">' +
+                '<div>' + (tba.configured ? 'No TBA match data found for this season.' : 'No team TBA API key set yet. Save your key or simple JSON config in Settings (no Cloudflare secrets file needed).') + '</div>' +
+                (!tba.configured ? '<button type="button" data-stats-action="open-settings" class="btn-glass px-3 py-1.5 text-[11px]">Configure TBA Key in Settings &rarr;</button>' : '') +
               '</div>';
 
         container.innerHTML =
@@ -1254,6 +1255,7 @@
         if (btn) btn.disabled = true;
         try {
             const res = await fetch(`/api/frcstats?team=${encodeURIComponent(team)}&year=${encodeURIComponent(year)}`, {
+                headers: authHeaders(false),
                 credentials: 'same-origin'
             });
             const data = await res.json();
@@ -1320,7 +1322,144 @@
                     const input = document.getElementById('frcnotes-team-input');
                     if (input) input.value = team;
                     if (typeof switchHubTab === 'function') switchHubTab('frcnotes');
+                } else if (action === 'open-settings') {
+                    if (typeof switchHubTab === 'function') switchHubTab('settings');
                 }
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. TEAM-WISE TBA API KEY & SIMPLE JSON CONFIG (/api/frc-config)
+    // ------------------------------------------------------------------------
+    function setTbaConfigStatus(text, isError = false) {
+        const el = document.getElementById('settings-tba-status');
+        if (!el) return;
+        el.textContent = text;
+        el.classList.toggle('text-rose-300', isError);
+        el.classList.toggle('text-emerald-300/75', !isError);
+    }
+
+    function renderTeamTbaConfigState(data) {
+        const badge = document.getElementById('settings-tba-badge');
+        const hintRow = document.getElementById('settings-tba-hint-row');
+        const hintText = document.getElementById('settings-tba-hint-text');
+        const sourceText = document.getElementById('settings-tba-source-text');
+        const yearInput = document.getElementById('settings-tba-year-input');
+        const delBtn = document.getElementById('settings-tba-delete-btn');
+
+        const configured = Boolean(data?.configured);
+        if (badge) {
+            badge.textContent = configured ? 'CONFIGURED' : 'NOT SET';
+            badge.classList.toggle('text-emerald-300', configured);
+            badge.classList.toggle('text-amber-300', !configured);
+        }
+        if (hintRow && hintText && sourceText) {
+            hintRow.classList.toggle('hidden', !configured);
+            hintText.textContent = data?.key_hint ? `Key: ${data.key_hint}` : 'Key: configured';
+            sourceText.textContent = String(data?.key_source || 'none').toUpperCase();
+        }
+        if (yearInput && data?.default_year) {
+            yearInput.value = String(data.default_year);
+        }
+        if (delBtn) {
+            delBtn.disabled = data?.key_source !== 'team';
+            delBtn.classList.toggle('opacity-50', data?.key_source !== 'team');
+        }
+    }
+
+    async function loadTeamTbaConfig() {
+        if (typeof hubState === 'undefined' || !hubState?.user) return;
+        try {
+            const res = await fetch('/api/frc-config', {
+                headers: authHeaders(false),
+                credentials: 'same-origin'
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                setTbaConfigStatus(data.error || 'Could not load team TBA config.', true);
+                return;
+            }
+            renderTeamTbaConfigState(data);
+            setTbaConfigStatus(
+                data.configured
+                    ? `Active source: ${String(data.key_source || 'team').toUpperCase()}. Default year: ${data.default_year}.`
+                    : 'No TBA key configured yet. Paste a key or simple JSON config above.'
+            );
+        } catch {
+            setTbaConfigStatus('Offline — could not check team TBA config.', true);
+        }
+    }
+
+    async function saveTeamTbaConfig(e) {
+        e.preventDefault();
+        const keyInput = document.getElementById('settings-tba-key-input');
+        const yearInput = document.getElementById('settings-tba-year-input');
+        const jsonInput = document.getElementById('settings-tba-json-input');
+
+        const payload = {
+            tba_api_key: String(keyInput?.value || '').trim(),
+            default_year: Number(yearInput?.value || new Date().getUTCFullYear()),
+            json_config: String(jsonInput?.value || '').trim()
+        };
+
+        if (!payload.tba_api_key && !payload.json_config) {
+            setTbaConfigStatus('Enter a TBA API key or paste a simple JSON config.', true);
+            return;
+        }
+
+        try {
+            const res = await fetch('/api/frc-config', {
+                method: 'POST',
+                headers: authHeaders(true),
+                credentials: 'same-origin',
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                setTbaConfigStatus(data.error || 'Failed to save TBA config.', true);
+                toast(data.error || 'Failed to save TBA config', true);
+                return;
+            }
+            if (keyInput) keyInput.value = '';
+            if (jsonInput) jsonInput.value = '';
+            renderTeamTbaConfigState(data);
+            setTbaConfigStatus('Encrypted & saved to your team D1 config!');
+            toast('Team TBA API config saved');
+        } catch {
+            setTbaConfigStatus('Network error while saving TBA config.', true);
+        }
+    }
+
+    async function deleteTeamTbaConfig() {
+        try {
+            const res = await fetch('/api/frc-config', {
+                method: 'DELETE',
+                headers: authHeaders(false),
+                credentials: 'same-origin'
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                setTbaConfigStatus(data.error || 'Failed to remove TBA config.', true);
+                return;
+            }
+            renderTeamTbaConfigState(data);
+            setTbaConfigStatus('Team TBA API key removed.');
+            toast('Team TBA API key removed');
+        } catch {
+            setTbaConfigStatus('Network error while removing TBA config.', true);
+        }
+    }
+
+    function bindTeamTbaConfigEvents() {
+        const form = document.getElementById('settings-tba-form');
+        const delBtn = document.getElementById('settings-tba-delete-btn');
+        const openStatsBtn = document.getElementById('settings-tba-open-stats-btn');
+        if (form) form.addEventListener('submit', saveTeamTbaConfig);
+        if (delBtn) delBtn.addEventListener('click', deleteTeamTbaConfig);
+        if (openStatsBtn) {
+            openStatsBtn.addEventListener('click', () => {
+                if (typeof switchHubTab === 'function') switchHubTab('frcstats');
             });
         }
     }
@@ -1358,6 +1497,8 @@
             if (cached?.data && !state.stats.currentPayload) {
                 renderFrcStats(cached.data, cached.fetchedAt, true);
             }
+        } else if (tab === 'settings') {
+            loadTeamTbaConfig();
         }
     }
 
@@ -1366,6 +1507,8 @@
             lookupFrcStats(null, null, true);
         } else if (tab === 'frcnotes') {
             flushFrcNotesQueue(true);
+        } else if (tab === 'settings') {
+            loadTeamTbaConfig();
         }
     }
 
@@ -1374,6 +1517,7 @@
         bindPitKioskEvents();
         bindFrcNotesEvents();
         bindFrcStatsEvents();
+        bindTeamTbaConfigEvents();
 
         loadKioskState(getDefaultTeam());
         loadNotesFromStorage();
@@ -1391,7 +1535,8 @@
         onRefresh,
         renderPitKiosk,
         lookupFrcStats,
-        flushFrcNotesQueue
+        flushFrcNotesQueue,
+        loadTeamTbaConfig
     };
 
     if (document.readyState === 'loading') {

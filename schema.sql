@@ -482,6 +482,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_frc_notes_group_client
     ON frc_notes(group_id, client_id)
     WHERE client_id IS NOT NULL;
 
+-- ----------------------------------------------------------------------------
+-- 16. TEAM_FRC_CONFIG TABLE (TEAM-WISE ENCRYPTED TBA API KEY & JSON CONFIG)
+-- Lets each team configure their own The Blue Alliance API key (or paste a
+-- simple JSON config) in Settings without needing Cloudflare Pages secrets.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS team_frc_config (
+    group_id TEXT PRIMARY KEY REFERENCES teams(id) ON DELETE RESTRICT,
+    tba_api_key_ciphertext TEXT DEFAULT NULL CHECK (tba_api_key_ciphertext IS NULL OR tba_api_key_ciphertext GLOB 'v[0-9]*:*:*'),
+    tba_key_hint TEXT NOT NULL DEFAULT '' CHECK (length(tba_key_hint) <= 32),
+    default_year INTEGER NOT NULL DEFAULT 2026 CHECK (default_year >= 2002 AND default_year <= 2100),
+    updated_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+
 
 
 
