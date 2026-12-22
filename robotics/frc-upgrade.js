@@ -1363,9 +1363,19 @@
             yearInput.value = String(data.default_year);
         }
         if (delBtn) {
-            delBtn.disabled = data?.key_source !== 'team';
-            delBtn.classList.toggle('opacity-50', data?.key_source !== 'team');
+            const canDelete = data?.key_source === 'team' && data?.is_admin !== false;
+            delBtn.disabled = !canDelete;
+            delBtn.classList.toggle('opacity-50', !canDelete);
         }
+        const isAdmin = data?.is_admin !== false;
+        const saveBtn = document.getElementById('settings-tba-save-btn');
+        const keyInput = document.getElementById('settings-tba-key-input');
+        const jsonInput = document.getElementById('settings-tba-json-input');
+        [saveBtn, keyInput, jsonInput, yearInput].forEach((el) => {
+            if (!el) return;
+            el.disabled = !isAdmin;
+            el.classList.toggle('opacity-60', !isAdmin);
+        });
     }
 
     async function loadTeamTbaConfig() {
@@ -1381,11 +1391,15 @@
                 return;
             }
             renderTeamTbaConfigState(data);
-            setTbaConfigStatus(
-                data.configured
-                    ? `Active source: ${String(data.key_source || 'team').toUpperCase()}. Default year: ${data.default_year}.`
-                    : 'No TBA key configured yet. Paste a key or simple JSON config above.'
-            );
+            if (data.is_admin === false) {
+                setTbaConfigStatus('Only a team ADMIN can update or remove the team TBA API key.');
+            } else {
+                setTbaConfigStatus(
+                    data.configured
+                        ? `Active source: ${String(data.key_source || 'team').toUpperCase()}. Default year: ${data.default_year}.`
+                        : 'No TBA key configured yet. Paste a key or simple JSON config above.'
+                );
+            }
         } catch {
             setTbaConfigStatus('Offline — could not check team TBA config.', true);
         }

@@ -498,6 +498,14 @@ async function handlePost(request, env) {
             } catch {
                 deleted.chat_channels = 0;
             }
+            for (const extraTbl of ['frc_notes', 'team_frc_config']) {
+                try {
+                    const eRes = await env.DB.prepare(`DELETE FROM ${extraTbl} WHERE group_id = ?`).bind(session.group_id).run();
+                    deleted[extraTbl] = Number(eRes.meta?.changes || 0);
+                } catch {
+                    deleted[extraTbl] = 0;
+                }
+            }
         } else {
             return json({ error: 'Invalid deletion scope. Use "module" or "all_data".' }, { status: 400 });
         }
