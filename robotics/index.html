@@ -20,7 +20,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
 
     <!-- Shared Liquid Glass Stylesheet -->
-    <link rel="stylesheet" href="/styles.css?v=20261222d">
+    <link rel="stylesheet" href="/styles.css?v=20261222e">
 </head>
 <body class="hacker-glass-body flex flex-col">
     <div class="fx-aurora" aria-hidden="true">
@@ -73,6 +73,20 @@
                         </svg>
                         <span class="hub-nav-text">Dashboard</span>
                     </button>
+                </div>
+
+                <!-- Sub-Menu: Pinned App Store Apps (shown when apps are pinned) -->
+                <div id="hub-nav-group-pinnedapps" class="hub-nav-group hidden" data-nav-group="pinnedapps">
+                    <button type="button" class="hub-nav-group-toggle" data-nav-group-toggle="pinnedapps" aria-expanded="true" aria-controls="hub-nav-panel-pinnedapps">
+                        <span class="hub-nav-group-label">Pinned Apps</span>
+                        <span class="hub-nav-group-meta">
+                            <span id="hub-nav-pinned-count" class="hub-nav-group-count">0</span>
+                            <svg class="hub-nav-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="m6 9 6 6 6-6"/>
+                            </svg>
+                        </span>
+                    </button>
+                    <div id="hub-nav-panel-pinnedapps" class="hub-nav-group-items"></div>
                 </div>
 
                 <!-- Sub-Menu: Competition & Scouting -->
@@ -2158,6 +2172,26 @@
         </div>
     </div>
 
+    <!-- Fullscreen App Store / Installed App Viewer Overlay -->
+    <div id="app-fullscreen-modal" class="hidden fixed inset-0 z-50 flex flex-col app-fullscreen-modal" role="dialog" aria-modal="true" aria-labelledby="app-fullscreen-title">
+        <div class="app-fullscreen-bar px-3 sm:px-5 h-14 flex items-center justify-between gap-3 flex-shrink-0">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <span id="app-fullscreen-category" class="font-mono-tech text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 text-emerald-200 flex-shrink-0">TOOL</span>
+                <div class="min-w-0">
+                    <h2 id="app-fullscreen-title" class="text-sm sm:text-base font-bold text-white truncate">App</h2>
+                    <div id="app-fullscreen-subtitle" class="font-mono-tech text-[10px] text-slate-400 truncate">Sandboxed HTML App</div>
+                </div>
+            </div>
+            <div class="flex items-center gap-2 flex-shrink-0">
+                <button type="button" id="app-fullscreen-pin-btn" class="hidden btn-glass appstore-pin-btn px-3 py-1.5 text-xs">Pin to Sidebar</button>
+                <button type="button" id="app-fullscreen-close-btn" class="btn-glass px-3 py-1.5 text-xs">Close (Esc)</button>
+            </div>
+        </div>
+        <div class="flex-1 min-h-0 w-full relative">
+            <iframe id="app-fullscreen-iframe" class="app-fullscreen-iframe" sandbox="allow-scripts" title="Full-screen App"></iframe>
+        </div>
+    </div>
+
     <!-- =================================================================== -->
     <!-- FULL-SCREEN INFINITY NET SIGN-IN & SIGN-UP EXPERIENCE               -->
     <!-- =================================================================== -->
@@ -2290,7 +2324,7 @@
     <div id="hub-toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
     <!-- Robotics Hub Client Logic -->
-    <script src="/robotics/app.js?v=20261222a"></script>
+    <script src="/robotics/app.js?v=20261222b"></script>
     <!-- FRC Upgrade Module: Pit Kiosk DnD, Quick FRC Notes, FRC Stats Lookup -->
     <script src="/robotics/frc-upgrade.js?v=20261221b"></script>
     <!-- Left Sidebar Navigation: Collapsible Sub-Menus & Mobile Drawer -->

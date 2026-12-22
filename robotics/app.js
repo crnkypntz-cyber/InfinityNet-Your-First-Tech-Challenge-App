@@ -4996,6 +4996,262 @@ async function deleteTeamData() {
 // ----------------------------------------------------------------------------
 const appStoreJustInstalledWidgetIds = new Set();
 let appStoreLastInstalledListingId = null;
+const installedWidgetsCache = new Map();
+let activeFullscreenApp = null;
+let fullscreenListenersBound = false;
+
+function getPinnedSidebarAppsKey() {
+    const gid = hubState.user?.group_id || 'default';
+    return `infinitynet_sidebar_pinned_apps_v1_${gid}`;
+}
+
+function loadPinnedSidebarApps() {
+    try {
+        const raw = localStorage.getItem(getPinnedSidebarAppsKey());
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed)
+            ? parsed.filter((x) => x && Number.isInteger(Number(x.widgetId)) && Number(x.widgetId) > 0)
+            : [];
+    } catch {
+        return [];
+    }
+}
+
+function savePinnedSidebarApps(list) {
+    try {
+        localStorage.setItem(getPinnedSidebarAppsKey(), JSON.stringify(list));
+    } catch {
+        // Ignore storage errors (private mode / quota).
+    }
+}
+
+function isAppPinnedToSidebar(widgetId) {
+    const target = Number(widgetId);
+    if (!target) return false;
+    return loadPinnedSidebarApps().some((x) => Number(x.widgetId) === target);
+}
+
+function unpinWidgetFromSidebar(widgetId) {
+    const target = Number(widgetId);
+    if (!target) return;
+    const current = loadPinnedSidebarApps();
+    const next = current.filter((x) => Number(x.widgetId) !== target);
+    if (next.length !== current.length) {
+        savePinnedSidebarApps(next);
+        renderPinnedSidebarApps();
+    }
+}
+
+function togglePinAppToSidebar(appInfo) {
+    const wid = Number(appInfo?.widgetId || 0);
+    if (!wid) return false;
+    const current = loadPinnedSidebarApps();
+    const exists = current.some((x) => Number(x.widgetId) === wid);
+    let next;
+    if (exists) {
+        next = current.filter((x) => Number(x.widgetId) !== wid);
+        showHubToast(`Unpinned "${appInfo.title || 'App'}" from sidebar`);
+    } else {
+        next = [...current, {
+            widgetId: wid,
+            title: String(appInfo.title || 'App').slice(0, 80),
+            category: String(appInfo.category || 'TOOL').slice(0, 20),
+            accent: String(appInfo.accent || '#10b981').slice(0, 20)
+        }];
+        showHubToast(`Pinned "${appInfo.title || 'App'}" to sidebar`);
+    }
+    savePinnedSidebarApps(next);
+    renderPinnedSidebarApps();
+    syncFullscreenPinButton();
+    return !exists;
+}
+
+function renderPinnedSidebarApps() {
+    const group = document.getElementById('hub-nav-group-pinnedapps');
+    const panel = document.getElementById('hub-nav-panel-pinnedapps');
+    const countEl = document.getElementById('hub-nav-pinned-count');
+    if (!group || !panel) return;
+
+    const pinned = loadPinnedSidebarApps();
+    if (countEl) countEl.textContent = String(pinned.length);
+    if (!pinned.length) {
+        group.classList.add('hidden');
+        panel.innerHTML = '';
+        return;
+    }
+
+    group.classList.remove('hidden');
+    panel.innerHTML = '';
+    pinned.forEach((item) => {
+        const row = document.createElement('div');
+        row.className = 'hub-pinned-app-row';
+
+        const launchBtn = document.createElement('button');
+        launchBtn.type = 'button';
+        launchBtn.className = 'hub-sidebar-link btn-glass';
+        launchBtn.title = `Open ${item.title} full screen`;
+
+        const dot = document.createElement('span');
+        dot.className = 'hub-pinned-app-dot';
+        dot.style.color = item.accent || '#10b981';
+        dot.style.background = item.accent || '#10b981';
+
+        const label = document.createElement('span');
+        label.className = 'hub-nav-text';
+        label.textContent = item.title || 'Pinned App';
+
+        launchBtn.appendChild(dot);
+        launchBtn.appendChild(label);
+        launchBtn.addEventListener('click', () => {
+            if (window.innerWidth < 1024) {
+                document.getElementById('hub-sidebar')?.classList.remove('is-open');
+                document.getElementById('hub-sidebar-backdrop')?.classList.remove('is-open');
+            }
+            launchPinnedSidebarApp(item);
+        });
+
+        const unpinBtn = document.createElement('button');
+        unpinBtn.type = 'button';
+        unpinBtn.className = 'hub-pinned-unpin-btn';
+        unpinBtn.title = `Unpin ${item.title} from sidebar`;
+        unpinBtn.setAttribute('aria-label', `Unpin ${item.title} from sidebar`);
+        unpinBtn.textContent = '×';
+        unpinBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            unpinWidgetFromSidebar(item.widgetId);
+            if (hubState.activeTab === 'dashboard') loadDashboardInstalledApps();
+            if (hubState.activeTab === 'appstore') loadAppStoreListings(false);
+        });
+
+        row.appendChild(launchBtn);
+        row.appendChild(unpinBtn);
+        panel.appendChild(row);
+    });
+}
+
+async function launchPinnedSidebarApp(pinnedItem) {
+    const wid = Number(pinnedItem.widgetId);
+    let cached = installedWidgetsCache.get(wid);
+    if (!cached) {
+        try {
+            const res = await fetch('/api/widgets', { headers: getAuthHeaders() });
+            const data = await res.json();
+            if (res.ok && Array.isArray(data.widgets)) {
+                data.widgets.forEach((w) => installedWidgetsCache.set(Number(w.id), w));
+                cached = installedWidgetsCache.get(wid);
+            }
+        } catch {
+            // Fall through to error toast
+        }
+    }
+    if (!cached) {
+        unpinWidgetFromSidebar(wid);
+        showHubToast('This app is no longer installed on your team.', true);
+        return;
+    }
+    openAppFullscreen({
+        widgetId: Number(cached.id),
+        title: cached.title || pinnedItem.title,
+        category: cached.category || pinnedItem.category,
+        accent: cached.accent || pinnedItem.accent,
+        subtitle: 'Installed Team App · Sandboxed',
+        html: cached.html || ''
+    });
+}
+
+function createExpandIconSvg() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'app-title-expand-icon');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7');
+    svg.appendChild(path);
+    return svg;
+}
+
+function syncFullscreenPinButton() {
+    const pinBtn = document.getElementById('app-fullscreen-pin-btn');
+    if (!pinBtn) return;
+    if (!activeFullscreenApp || !activeFullscreenApp.widgetId) {
+        pinBtn.classList.add('hidden');
+        return;
+    }
+    const pinned = isAppPinnedToSidebar(activeFullscreenApp.widgetId);
+    pinBtn.classList.remove('hidden');
+    pinBtn.classList.toggle('is-pinned', pinned);
+    pinBtn.textContent = pinned ? 'Pinned in Sidebar' : 'Pin to Sidebar';
+}
+
+function bindFullscreenModalListeners() {
+    if (fullscreenListenersBound) return;
+    fullscreenListenersBound = true;
+    const closeBtn = document.getElementById('app-fullscreen-close-btn');
+    const pinBtn = document.getElementById('app-fullscreen-pin-btn');
+    if (closeBtn) closeBtn.addEventListener('click', closeAppFullscreen);
+    if (pinBtn) {
+        pinBtn.addEventListener('click', () => {
+            if (!activeFullscreenApp || !activeFullscreenApp.widgetId) return;
+            togglePinAppToSidebar(activeFullscreenApp);
+            if (hubState.activeTab === 'dashboard') loadDashboardInstalledApps();
+            if (hubState.activeTab === 'appstore') loadAppStoreListings(false);
+        });
+    }
+    document.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') {
+            const modal = document.getElementById('app-fullscreen-modal');
+            if (modal && !modal.classList.contains('hidden')) {
+                closeAppFullscreen();
+            }
+        }
+    });
+}
+
+function openAppFullscreen(appInfo) {
+    bindFullscreenModalListeners();
+    const modal = document.getElementById('app-fullscreen-modal');
+    const titleEl = document.getElementById('app-fullscreen-title');
+    const catEl = document.getElementById('app-fullscreen-category');
+    const subEl = document.getElementById('app-fullscreen-subtitle');
+    const iframe = document.getElementById('app-fullscreen-iframe');
+    if (!modal || !iframe) return;
+
+    activeFullscreenApp = {
+        widgetId: appInfo.widgetId ? Number(appInfo.widgetId) : null,
+        title: String(appInfo.title || 'App'),
+        category: String(appInfo.category || 'TOOL'),
+        accent: String(appInfo.accent || '#10b981')
+    };
+
+    if (titleEl) titleEl.textContent = activeFullscreenApp.title;
+    if (catEl) {
+        catEl.textContent = activeFullscreenApp.category;
+        catEl.style.color = activeFullscreenApp.accent;
+        catEl.style.borderColor = `${activeFullscreenApp.accent}66`;
+        catEl.style.background = `${activeFullscreenApp.accent}1f`;
+    }
+    if (subEl) subEl.textContent = appInfo.subtitle || 'Sandboxed HTML App';
+    iframe.setAttribute('title', activeFullscreenApp.title);
+    iframe.srcdoc = String(appInfo.html || '');
+
+    syncFullscreenPinButton();
+    modal.classList.remove('hidden');
+}
+
+function closeAppFullscreen() {
+    const modal = document.getElementById('app-fullscreen-modal');
+    const iframe = document.getElementById('app-fullscreen-iframe');
+    if (modal) modal.classList.add('hidden');
+    if (iframe) iframe.srcdoc = '';
+    activeFullscreenApp = null;
+}
 
 function setDashboardNewAppCue(active) {
     const dashBtn = document.getElementById('tab-btn-dashboard');
@@ -5004,11 +5260,38 @@ function setDashboardNewAppCue(active) {
 
 async function loadDashboardInstalledApps() {
     const grid = document.getElementById('dash-installed-apps-grid');
-    if (!grid || !hubState.user) return;
+    if (!hubState.user) return;
     try {
         const res = await fetch('/api/widgets', { headers: getAuthHeaders() });
         const data = await res.json();
         const items = res.ok && Array.isArray(data.widgets) ? data.widgets : [];
+
+        // Refresh widget cache and prune any unlinked sidebar pins
+        installedWidgetsCache.clear();
+        const validIds = new Set();
+        items.forEach((w) => {
+            const wid = Number(w.id);
+            installedWidgetsCache.set(wid, w);
+            validIds.add(wid);
+        });
+        const existingPins = loadPinnedSidebarApps();
+        const reconciledPins = existingPins
+            .filter((p) => validIds.has(Number(p.widgetId)))
+            .map((p) => {
+                const w = installedWidgetsCache.get(Number(p.widgetId));
+                return {
+                    widgetId: Number(w.id),
+                    title: String(w.title || p.title).slice(0, 80),
+                    category: String(w.category || p.category).slice(0, 20),
+                    accent: String(w.accent || p.accent).slice(0, 20)
+                };
+            });
+        if (reconciledPins.length !== existingPins.length) {
+            savePinnedSidebarApps(reconciledPins);
+        }
+        renderPinnedSidebarApps();
+
+        if (!grid) return;
         if (!items.length) {
             grid.innerHTML = '<div class="md:col-span-2 glass-well p-4 text-center text-xs text-slate-400">No apps installed yet. Team ADMINs can install sandboxed HTML tools from the <strong>App Store</strong> onto this dashboard.</div>';
             return;
@@ -5018,6 +5301,7 @@ async function loadDashboardInstalledApps() {
         grid.innerHTML = '';
         items.slice(0, 12).forEach((w) => {
             const isJustInstalled = appStoreJustInstalledWidgetIds.has(Number(w.id));
+            const isPinned = isAppPinnedToSidebar(w.id);
             const card = document.createElement('div');
             card.className = 'glass-well p-3 space-y-2' + (isJustInstalled ? ' appstore-just-installed' : '');
             card.style.borderColor = `${w.accent || '#10b981'}44`;
@@ -5026,7 +5310,7 @@ async function loadDashboardInstalledApps() {
             top.className = 'flex items-center justify-between gap-2';
 
             const meta = document.createElement('div');
-            meta.className = 'min-w-0';
+            meta.className = 'min-w-0 flex-1';
             const catRow = document.createElement('div');
             catRow.className = 'flex items-center gap-1.5 font-mono-tech text-[10px]';
             catRow.style.color = w.accent || '#10b981';
@@ -5037,22 +5321,57 @@ async function loadDashboardInstalledApps() {
                 newPill.textContent = 'NEW';
                 catRow.appendChild(newPill);
             }
-            const titleEl = document.createElement('div');
-            titleEl.className = 'text-sm font-bold text-white truncate';
-            titleEl.textContent = w.title || 'Installed App';
+            const titleBtn = document.createElement('button');
+            titleBtn.type = 'button';
+            titleBtn.className = 'app-title-launch-btn text-sm';
+            titleBtn.title = `Click to open "${w.title || 'Installed App'}" full screen`;
+            const titleSpan = document.createElement('span');
+            titleSpan.className = 'app-title-text';
+            titleSpan.textContent = w.title || 'Installed App';
+            titleBtn.appendChild(titleSpan);
+            titleBtn.appendChild(createExpandIconSvg());
+            titleBtn.addEventListener('click', () => openAppFullscreen({
+                widgetId: Number(w.id),
+                title: w.title || 'Installed App',
+                category: w.category || 'TOOL',
+                accent: w.accent || '#10b981',
+                subtitle: 'Installed Team App · Sandboxed',
+                html: w.html || ''
+            }));
             meta.appendChild(catRow);
-            meta.appendChild(titleEl);
+            meta.appendChild(titleBtn);
             top.appendChild(meta);
+
+            const actions = document.createElement('div');
+            actions.className = 'flex items-center gap-1.5 flex-shrink-0';
+            const pinBtn = document.createElement('button');
+            pinBtn.type = 'button';
+            pinBtn.className = 'btn-glass appstore-pin-btn px-2 py-1 text-[11px]' + (isPinned ? ' is-pinned' : '');
+            pinBtn.title = isPinned ? 'Remove from left sidebar' : 'Put in left sidebar';
+            pinBtn.textContent = isPinned ? 'Pinned' : 'Pin';
+            pinBtn.addEventListener('click', () => {
+                const nowPinned = togglePinAppToSidebar({
+                    widgetId: Number(w.id),
+                    title: w.title || 'Installed App',
+                    category: w.category || 'TOOL',
+                    accent: w.accent || '#10b981'
+                });
+                pinBtn.classList.toggle('is-pinned', nowPinned);
+                pinBtn.textContent = nowPinned ? 'Pinned' : 'Pin';
+                pinBtn.title = nowPinned ? 'Remove from left sidebar' : 'Put in left sidebar';
+            });
+            actions.appendChild(pinBtn);
 
             const canUninstall = role === 'ADMIN' || role === 'CAPTAIN' || (uid > 0 && Number(w.author_user_id) === uid);
             if (canUninstall) {
                 const unBtn = document.createElement('button');
                 unBtn.type = 'button';
-                unBtn.className = 'btn-glass px-2.5 py-1 text-[11px] text-rose-300 border-rose-500/35 flex-shrink-0';
+                unBtn.className = 'btn-glass px-2.5 py-1 text-[11px] text-rose-300 border-rose-500/35';
                 unBtn.textContent = 'Uninstall';
                 unBtn.addEventListener('click', () => uninstallDashboardApp(w.id, w.title || 'App', card, unBtn));
-                top.appendChild(unBtn);
+                actions.appendChild(unBtn);
             }
+            top.appendChild(actions);
 
             const iframe = document.createElement('iframe');
             iframe.className = 'widget-iframe';
@@ -5066,7 +5385,9 @@ async function loadDashboardInstalledApps() {
             grid.appendChild(card);
         });
     } catch {
-        grid.innerHTML = '<div class="md:col-span-2 glass-well p-4 text-center text-xs text-slate-400">Could not load installed apps right now.</div>';
+        if (grid) {
+            grid.innerHTML = '<div class="md:col-span-2 glass-well p-4 text-center text-xs text-slate-400">Could not load installed apps right now.</div>';
+        }
     }
 }
 
@@ -5084,6 +5405,8 @@ async function uninstallDashboardApp(widgetId, title, cardEl, btnEl) {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Uninstall failed');
         appStoreJustInstalledWidgetIds.delete(Number(widgetId));
+        installedWidgetsCache.delete(Number(widgetId));
+        unpinWidgetFromSidebar(Number(widgetId));
         if (cardEl) cardEl.classList.add('appstore-card-removing');
         showHubToast(`Uninstalled "${title}" from your team Dashboard`);
         window.setTimeout(async () => {
@@ -5316,7 +5639,7 @@ async function loadAppStoreListings(showToast = false) {
             header.className = 'flex items-start justify-between gap-2';
 
             const info = document.createElement('div');
-            info.className = 'min-w-0';
+            info.className = 'min-w-0 flex-1';
             const metaLine = document.createElement('div');
             metaLine.className = 'flex flex-wrap items-center gap-1.5 font-mono-tech text-[10px]';
             metaLine.style.color = item.accent || '#22d3ee';
@@ -5327,19 +5650,56 @@ async function loadAppStoreListings(showToast = false) {
                 badge.textContent = '✓ Installed';
                 metaLine.appendChild(badge);
             }
-            const titleEl = document.createElement('div');
-            titleEl.className = 'text-base font-bold text-white truncate';
-            titleEl.textContent = item.title;
+            const installedWidgetId = Array.isArray(item.installed_widget_ids) && item.installed_widget_ids.length
+                ? Number(item.installed_widget_ids[0])
+                : null;
+            const titleBtn = document.createElement('button');
+            titleBtn.type = 'button';
+            titleBtn.className = 'app-title-launch-btn text-base';
+            titleBtn.title = `Click to open "${item.title}" full screen`;
+            const titleSpan = document.createElement('span');
+            titleSpan.className = 'app-title-text';
+            titleSpan.textContent = item.title;
+            titleBtn.appendChild(titleSpan);
+            titleBtn.appendChild(createExpandIconSvg());
+            titleBtn.addEventListener('click', () => openAppFullscreen({
+                widgetId: installedWidgetId,
+                title: item.title,
+                category: item.category,
+                accent: item.accent || '#22d3ee',
+                subtitle: `${isInstalled ? 'Installed Team App' : 'App Store Preview'} · by ${item.publisher_team || item.publisher_group_id}`,
+                html: item.html || ''
+            }));
             const descEl = document.createElement('div');
             descEl.className = 'text-xs text-slate-400 truncate';
             descEl.textContent = `${item.description || ''} · by ${item.publisher_team || item.publisher_group_id}`;
             info.appendChild(metaLine);
-            info.appendChild(titleEl);
+            info.appendChild(titleBtn);
             info.appendChild(descEl);
             header.appendChild(info);
 
             const actions = document.createElement('div');
             actions.className = 'flex flex-wrap justify-end gap-1.5 flex-shrink-0';
+            if (isInstalled && installedWidgetId) {
+                const pinned = isAppPinnedToSidebar(installedWidgetId);
+                const pinBtn = document.createElement('button');
+                pinBtn.type = 'button';
+                pinBtn.className = 'btn-glass appstore-pin-btn px-2.5 py-1 text-[11px]' + (pinned ? ' is-pinned' : '');
+                pinBtn.title = pinned ? 'Remove from left sidebar' : 'Put in left sidebar';
+                pinBtn.textContent = pinned ? 'Pinned' : 'Pin';
+                pinBtn.addEventListener('click', () => {
+                    const nowPinned = togglePinAppToSidebar({
+                        widgetId: installedWidgetId,
+                        title: item.title,
+                        category: item.category,
+                        accent: item.accent || '#22d3ee'
+                    });
+                    pinBtn.classList.toggle('is-pinned', nowPinned);
+                    pinBtn.textContent = nowPinned ? 'Pinned' : 'Pin';
+                    pinBtn.title = nowPinned ? 'Remove from left sidebar' : 'Put in left sidebar';
+                });
+                actions.appendChild(pinBtn);
+            }
             if (isInstalled && canUninstall) {
                 const unBtn = document.createElement('button');
                 unBtn.type = 'button';
@@ -5347,7 +5707,7 @@ async function loadAppStoreListings(showToast = false) {
                 unBtn.textContent = 'Uninstall';
                 unBtn.addEventListener('click', () => uninstallAppStoreListing(item.id, item.title, unBtn, card));
                 actions.appendChild(unBtn);
-            } else if (isAdmin) {
+            } else if (isAdmin && !isInstalled) {
                 const instBtn = document.createElement('button');
                 instBtn.type = 'button';
                 instBtn.className = 'btn-neon px-3 py-1 text-[11px]';
@@ -5453,7 +5813,11 @@ async function uninstallAppStoreListing(listingId, title, btnEl, cardEl) {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Uninstall failed');
-        (data.removed_widget_ids || []).forEach((wid) => appStoreJustInstalledWidgetIds.delete(Number(wid)));
+        (data.removed_widget_ids || []).forEach((wid) => {
+            appStoreJustInstalledWidgetIds.delete(Number(wid));
+            installedWidgetsCache.delete(Number(wid));
+            unpinWidgetFromSidebar(Number(wid));
+        });
         if (cardEl) cardEl.classList.remove('appstore-card-installed', 'appstore-card-installed-flash');
         const banner = document.getElementById('appstore-install-banner');
         if (banner && !banner.classList.contains('hidden')) banner.classList.add('hidden');
