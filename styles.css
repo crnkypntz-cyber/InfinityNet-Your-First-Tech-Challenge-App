@@ -3298,7 +3298,6 @@ body.pit-kiosk-active #hub-sidebar-backdrop {
 
 .hub-app-shell {
     position: relative;
-    z-index: 1;
     display: flex;
     min-height: 100vh;
     min-height: 100dvh;
@@ -3306,6 +3305,8 @@ body.pit-kiosk-active #hub-sidebar-backdrop {
 }
 
 .hub-content-shell {
+    position: relative;
+    z-index: 1;
     flex: 1;
     min-width: 0;
     display: flex;
