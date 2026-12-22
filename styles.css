@@ -2707,5 +2707,49 @@ nav {
     .cal-day-cell { min-height: 52px; padding: 0.2rem; }
 }
 
+/* Pit Kiosk Drag-and-Drop & FRC Upgrade Helpers */
+.kiosk-widget-card {
+    transition: transform 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+.kiosk-widget-card.kiosk-edit-active {
+    border-style: dashed;
+    border-color: rgba(16, 185, 129, 0.5);
+}
+.kiosk-widget-card.kiosk-dragging {
+    opacity: 0.45;
+    transform: scale(0.985);
+}
+.kiosk-widget-card.kiosk-drop-target {
+    border-color: var(--neon-emerald, #10b981);
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.45);
+}
+.kiosk-drag-handle {
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+}
+.kiosk-drag-handle:active {
+    cursor: grabbing;
+}
+.frc-tag-pill {
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(6, 12, 10, 0.55);
+    color: rgba(209, 250, 229, 0.85);
+    border-radius: 9999px;
+    padding: 0.22rem 0.65rem;
+    font-size: 0.6875rem;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.frc-tag-pill:hover {
+    border-color: rgba(16, 185, 129, 0.6);
+}
+.frc-tag-pill.active {
+    border-color: var(--neon-emerald, #10b981);
+    background: rgba(16, 185, 129, 0.22);
+    color: #ecfdf5;
+}
+
+
 
 

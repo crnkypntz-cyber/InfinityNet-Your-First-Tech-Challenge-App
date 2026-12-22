@@ -454,6 +454,35 @@ CREATE TABLE IF NOT EXISTS app_store_listings (
 CREATE INDEX IF NOT EXISTS idx_appstore_installs
     ON app_store_listings(installs DESC, updated_at DESC, id DESC);
 
+-- ----------------------------------------------------------------------------
+-- 15. FRC_NOTES TABLE (QUICK FRC TEAM SCRATCHPAD, ENCRYPTED AT REST)
+-- Fast team scratchpad synced from offline localStorage queue.
+-- Note body is encrypted with random-IV AES-256-GCM (AAD: frcnotes:<group_id>).
+-- client_id ensures idempotent retries when flushing the offline queue.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS frc_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT NOT NULL REFERENCES teams(id) ON DELETE RESTRICT,
+    team_number INTEGER NOT NULL CHECK (team_number > 0 AND team_number <= 99999),
+    match_number TEXT NOT NULL DEFAULT '' CHECK (length(match_number) <= 24),
+    tags_json TEXT NOT NULL DEFAULT '[]' CHECK (length(tags_json) <= 400),
+    note_ciphertext TEXT NOT NULL CHECK (note_ciphertext GLOB 'v[0-9]*:*:*'),
+    pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    client_id TEXT DEFAULT NULL CHECK (client_id IS NULL OR length(client_id) <= 80),
+    created_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_frc_notes_group_team
+    ON frc_notes(group_id, team_number, created_at DESC, id DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_frc_notes_group_client
+    ON frc_notes(group_id, client_id)
+    WHERE client_id IS NOT NULL;
+
+
 
 
 

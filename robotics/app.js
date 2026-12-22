@@ -9,7 +9,7 @@ const SESSION_TOKEN_KEY = 'ftc_17034_session_token_v3';
 const PIT_LAYOUT_KEY_PREFIX = 'ftc_17034_pit_layout_v1';
 const PIT_STATE_KEY_PREFIX = 'ftc_17034_pit_state_v1';
 
-const ALL_HUB_TABS = ['dashboard', 'scouting', 'fieldmap', 'ftcscout', 'chat', 'feeds', 'pitlayout', 'notebooks', 'portfolios', 'requisitions', 'teamcode', 'widgets', 'agent', 'calendar', 'appstore', 'settings'];
+const ALL_HUB_TABS = ['dashboard', 'scouting', 'fieldmap', 'ftcscout', 'frcstats', 'frcnotes', 'chat', 'feeds', 'pitlayout', 'notebooks', 'portfolios', 'requisitions', 'teamcode', 'widgets', 'agent', 'calendar', 'appstore', 'settings'];
 
 const REACTION_DEFS = [
     { code: 'CHECK', label: 'ACK' },
@@ -563,6 +563,9 @@ function switchHubTab(tab) {
     } else if (tab === 'settings') {
         loadTeamSettings(false);
     }
+    if (window.frcUpgrade && typeof window.frcUpgrade.onTabSwitch === 'function') {
+        window.frcUpgrade.onTabSwitch(tab);
+    }
 }
 
 function refreshActiveTabData() {
@@ -572,6 +575,11 @@ function refreshActiveTabData() {
         loadDashboardInstalledApps();
     } else if (hubState.activeTab === 'chat') loadChannelMessages(true);
     else if (hubState.activeTab === 'ftcscout') fetchFtcScoutData();
+    else if (hubState.activeTab === 'frcstats' || hubState.activeTab === 'frcnotes') {
+        if (window.frcUpgrade && typeof window.frcUpgrade.onRefresh === 'function') {
+            window.frcUpgrade.onRefresh(hubState.activeTab);
+        }
+    }
     else if (hubState.activeTab === 'feeds') {
         refreshGroupRoster();
         loadCaptainAndPublicFeeds(true);
