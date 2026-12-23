@@ -3992,25 +3992,75 @@ body.app-fullscreen-open .fx-scanline-wrap::before {
 
 :root[data-ai-mode="messaging"] #dash-msg-prompt-form {
     display: flex;
+    flex-wrap: nowrap;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
 }
 
 .dash-msg-channel-select {
+    width: auto !important;
+    min-width: 0;
+    max-width: 11rem;
+    flex: 0 0 auto;
+    height: 2.25rem;
     background: rgba(16, 185, 129, 0.12);
     border: 1px solid rgba(52, 211, 153, 0.32);
     color: #a7f3d0;
     border-radius: 9999px;
-    padding: 0.35rem 0.7rem;
+    padding: 0.25rem 0.7rem;
     font-family: var(--font-mono);
     font-size: 0.72rem;
     font-weight: 600;
+    line-height: 1.2;
     outline: none;
     cursor: pointer;
-    flex-shrink: 0;
 }
 
 .dash-msg-channel-select option {
     background: #0b110f;
     color: #f4f7f6;
+}
+
+#dash-msg-prompt-form #dash-msg-input {
+    width: auto !important;
+    flex: 1 1 0%;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+#dash-msg-prompt-form #dash-msg-input:focus {
+    border-color: transparent;
+    box-shadow: none;
+}
+
+#dash-msg-prompt-form #dash-msg-submit-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+@media (max-width: 540px) {
+    :root[data-ai-mode="messaging"] #dash-msg-prompt-form {
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+
+    .dash-msg-channel-select {
+        max-width: 100%;
+        font-size: 0.85rem;
+    }
+
+    #dash-msg-prompt-form #dash-msg-input {
+        flex: 1 1 100%;
+        order: 3;
+        width: 100% !important;
+    }
+
+    #dash-msg-prompt-form #dash-msg-submit-btn {
+        margin-left: auto;
+    }
 }
 
 .ai-mode-option-btn.is-active {
