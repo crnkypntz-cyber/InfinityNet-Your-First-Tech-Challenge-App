@@ -20,7 +20,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
 
     <!-- Shared Liquid Glass Stylesheet -->
-    <link rel="stylesheet" href="/styles.css?v=20261222f">
+    <link rel="stylesheet" href="/styles.css?v=20261222g">
 </head>
 <body class="hacker-glass-body flex flex-col">
     <div class="fx-aurora" aria-hidden="true">
@@ -225,9 +225,9 @@
                 <!-- Sub-Menu: Code & AI Tools -->
                 <div class="hub-nav-group" data-nav-group="tools">
                     <button type="button" class="hub-nav-group-toggle" data-nav-group-toggle="tools" aria-expanded="false" aria-controls="hub-nav-panel-tools">
-                        <span class="hub-nav-group-label">Code &amp; AI</span>
+                        <span id="hub-nav-tools-label" class="hub-nav-group-label">Code &amp; AI</span>
                         <span class="hub-nav-group-meta">
-                            <span class="hub-nav-group-count">3</span>
+                            <span id="hub-nav-tools-count" class="hub-nav-group-count">3</span>
                             <svg class="hub-nav-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <path d="m6 9 6 6 6-6"/>
                             </svg>
@@ -373,13 +373,28 @@
                 </p>
 
                 <!-- Gemini-style elevated prompt bar (auto-routes directly to internal tools with review step) -->
-                <form onsubmit="submitDashboardPrompt(event)" class="gemini-prompt-shell fx-glow-border mt-4 p-2.5 sm:p-3 flex items-center gap-2.5">
+                <form id="dash-ai-prompt-form" onsubmit="submitDashboardPrompt(event)" class="gemini-prompt-shell fx-glow-border mt-4 p-2.5 sm:p-3 flex items-center gap-2.5">
                     <span class="pl-2 text-emerald-300 font-mono-tech text-sm select-none" aria-hidden="true"><svg class="w-4 h-4 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg></span>
                     <input type="text" id="dash-agent-prompt" maxlength="4000" placeholder="Ask AI anything — create a doc, slide deck, part request, event, or edit TeamCode..." class="flex-1 bg-transparent text-sm sm:text-base text-white placeholder-slate-400 outline-none px-1 py-2">
                     <button type="submit" id="dash-agent-submit-btn" class="btn-neon px-4 py-2 text-xs sm:text-sm rounded-full flex-shrink-0">
                         Run &rarr;
                     </button>
                 </form>
+
+                <!-- Quick Messaging Replacement Bar (shown when user replaces AI with Messaging) -->
+                <form id="dash-msg-prompt-form" class="gemini-prompt-shell fx-glow-border mt-4 p-2.5 sm:p-3 items-center gap-2">
+                    <select id="dash-msg-channel" aria-label="Target chat channel" class="dash-msg-channel-select">
+                        <option value="#general">#general</option>
+                        <option value="#programming">#programming</option>
+                        <option value="#mechanical">#mechanical</option>
+                        <option value="#drive-team">#drive-team</option>
+                    </select>
+                    <input type="text" id="dash-msg-input" maxlength="500" placeholder="Send a quick message to #general..." class="flex-1 min-w-0 bg-transparent text-sm sm:text-base text-white placeholder-slate-400 outline-none px-1 py-2">
+                    <button type="submit" id="dash-msg-submit-btn" class="btn-neon px-4 py-2 text-xs sm:text-sm rounded-full flex-shrink-0">
+                        Send &rarr;
+                    </button>
+                </form>
+                <div id="dash-msg-status" class="hidden mt-2 text-xs font-mono-tech text-emerald-300/90"></div>
 
                 <!-- Inline AI Result & Review-Before-Apply Card -->
                 <div id="dash-ai-response-area" class="hidden mt-3 text-left"></div>
@@ -391,7 +406,7 @@
                     <button type="button" onclick="switchHubTab('portfolios')" class="gemini-chip"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg> Portfolios</button>
                     <button type="button" onclick="switchHubTab('chat')" class="gemini-chip"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> Team Chat</button>
                     <button type="button" onclick="switchHubTab('widgets')" class="gemini-chip"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.9 4.9l2.1 2.1m10 10l2.1 2.1M2 12h3m14 0h3M4.9 19.1l2.1-2.1m10-10l2.1-2.1"/></svg> HTML Widgets</button>
-                    <button type="button" onclick="switchHubTab('settings')" class="gemini-chip"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6M15.5 7.5l3 3"/></svg> Admin &amp; AI Key</button>
+                    <button type="button" onclick="switchHubTab('settings')" class="gemini-chip"><svg class="w-3.5 h-3.5 inline-block flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6M15.5 7.5l3 3"/></svg> <span id="dash-chip-settings-label">Admin &amp; AI Key</span></button>
                 </div>
             </div>
 
@@ -415,8 +430,8 @@
                     </button>
                     <button type="button" onclick="switchHubTab('settings')" class="gemini-launcher-card p-4 space-y-1.5">
                         <div class="font-mono-tech text-[10px] text-amber-300 uppercase">Admin &amp; Themes</div>
-                        <div class="text-base font-bold text-white">AI Key, Export &amp; Design</div>
-                        <p class="text-xs text-slate-300/80">Upload an encrypted team Groq key, customize accent colors, or export/delete data.</p>
+                        <div id="dash-card-settings-title" class="text-base font-bold text-white">AI Key, Export &amp; Design</div>
+                        <p id="dash-card-settings-desc" class="text-xs text-slate-300/80">Upload an encrypted team Groq key, customize accent colors, or export/delete data.</p>
                     </button>
                 </div>
 
@@ -1000,7 +1015,7 @@
                     <form onsubmit="sendChatMessage(event)" class="discord-composer-wrap p-1.5 flex items-center gap-2">
                         <button type="button" onclick="togglePollComposer()" class="btn-glass w-9 h-9 rounded-full flex items-center justify-center text-sm font-bold flex-shrink-0" title="Create Poll">+</button>
                         <input type="text" id="chat-message-input" maxlength="500" required placeholder="Message #general or type @groq <question>..." class="flex-1 bg-transparent text-xs sm:text-sm text-white placeholder-slate-400 outline-none px-1 py-2">
-                        <button type="button" onclick="insertAtGroq()" class="hidden sm:inline-flex btn-glass px-2.5 h-9 text-[11px] font-mono-tech text-emerald-300" title="Ask Groq AI in chat">@groq</button>
+                        <button type="button" id="chat-at-groq-btn" onclick="insertAtGroq()" class="hidden sm:inline-flex btn-glass px-2.5 h-9 text-[11px] font-mono-tech text-emerald-300" title="Ask Groq AI in chat">@groq</button>
                         <button type="submit" id="btn-send-chat" class="btn-neon px-4 h-9 text-xs flex-shrink-0 rounded-lg">
                             Send
                         </button>
@@ -1786,13 +1801,13 @@
         <section id="hub-view-settings" class="hidden space-y-5">
             <div class="liquid-glass p-4 sm:p-5">
                 <div class="font-mono-tech text-[10px] text-amber-300 uppercase">// WORKSPACE ADMIN &amp; CUSTOMIZATION</div>
-                <h2 class="text-lg sm:text-xl font-extrabold text-white">Team Settings &amp; AI Key</h2>
-                <p class="text-xs text-slate-300/80">Manage your team&apos;s encrypted Groq API key, customize Infinity Net&apos;s look, and handle admin-only data export or deletion.</p>
+                <h2 id="settings-page-title" class="text-lg sm:text-xl font-extrabold text-white">Team Settings &amp; AI Key</h2>
+                <p id="settings-page-desc" class="text-xs text-slate-300/80">Manage your team&apos;s encrypted Groq API key, customize Infinity Net&apos;s look, and handle admin-only data export or deletion.</p>
             </div>
 
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
                 <!-- Team Groq API Key (Admin-only upload) -->
-                <div class="liquid-glass p-5 space-y-3.5">
+                <div id="settings-groq-card" class="liquid-glass p-5 space-y-3.5">
                     <div class="flex items-center justify-between">
                         <h3 class="font-mono-tech text-xs font-bold neon-text uppercase">// TEAM GROQ API KEY (ENCRYPTED)</h3>
                         <span id="settings-groq-badge" class="glass-well px-2.5 py-0.5 font-mono-tech text-[10px] text-amber-300">CHECKING...</span>
@@ -1872,6 +1887,21 @@
                     <div class="flex items-center justify-between">
                         <h3 class="font-mono-tech text-xs font-bold neon-text uppercase">// WORKSPACE THEME &amp; CUSTOMIZATION</h3>
                         <button type="button" onclick="resetUiPrefs()" class="text-[11px] font-mono-tech text-slate-400 hover:text-white underline">Reset</button>
+                    </div>
+                    <!-- AI Opt-Out / Replacement (Available for EVERY user permission: MEMBER, CAPTAIN, ADMIN) -->
+                    <div class="glass-well p-3 space-y-2 border-emerald-500/25">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="font-mono-tech text-[10px] text-emerald-300 uppercase">AI FEATURES (ALL USER PERMISSIONS)</div>
+                            <span class="font-mono-tech text-[9px] text-slate-400 uppercase">MEMBER · CAPTAIN · ADMIN</span>
+                        </div>
+                        <div class="flex flex-wrap gap-1.5" role="group" aria-label="AI display preference">
+                            <button type="button" data-ai-mode-choice="ai" class="btn-glass ai-mode-option-btn px-2.5 py-1.5 text-xs">AI Enabled</button>
+                            <button type="button" data-ai-mode-choice="messaging" class="btn-glass ai-mode-option-btn px-2.5 py-1.5 text-xs">Replace with Messaging</button>
+                            <button type="button" data-ai-mode-choice="none" class="btn-glass ai-mode-option-btn px-2.5 py-1.5 text-xs">Hide Completely (Nothing)</button>
+                        </div>
+                        <p id="settings-ai-mode-note" class="text-[11px] text-slate-300/80 leading-relaxed">
+                            Choose whether to show AI tools, replace the Dashboard AI bar with quick Team Messaging, or hide all AI features completely. Saved per user on this device.
+                        </p>
                     </div>
                     <div>
                         <div class="font-mono-tech text-[10px] text-emerald-300 mb-1.5">ACCENT COLOR</div>
@@ -2325,7 +2355,7 @@
     <div id="hub-toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
     <!-- Robotics Hub Client Logic -->
-    <script src="/robotics/app.js?v=20261222c"></script>
+    <script src="/robotics/app.js?v=20261222d"></script>
     <!-- FRC Upgrade Module: Pit Kiosk DnD, Quick FRC Notes, FRC Stats Lookup -->
     <script src="/robotics/frc-upgrade.js?v=20261221b"></script>
     <!-- Left Sidebar Navigation: Collapsible Sub-Menus & Mobile Drawer -->

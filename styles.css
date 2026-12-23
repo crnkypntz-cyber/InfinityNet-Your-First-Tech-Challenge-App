@@ -3965,6 +3965,63 @@ body.app-fullscreen-open .fx-scanline-wrap::before {
     animation-play-state: paused !important;
 }
 
+/* ============================================================================
+   PER-USER AI MODE PREFERENCE (ALL ROLES: ai | messaging | none)
+   ============================================================================ */
+
+/* Hide all AI UI immediately when user selects "messaging" or "none" */
+:root[data-ai-mode="messaging"] #dash-ai-prompt-form,
+:root[data-ai-mode="messaging"] #dash-ai-response-area,
+:root[data-ai-mode="messaging"] #tab-btn-agent,
+:root[data-ai-mode="messaging"] #hub-view-agent,
+:root[data-ai-mode="messaging"] #chat-at-groq-btn,
+:root[data-ai-mode="messaging"] #settings-groq-card,
+:root[data-ai-mode="none"] #dash-ai-prompt-form,
+:root[data-ai-mode="none"] #dash-ai-response-area,
+:root[data-ai-mode="none"] #tab-btn-agent,
+:root[data-ai-mode="none"] #hub-view-agent,
+:root[data-ai-mode="none"] #chat-at-groq-btn,
+:root[data-ai-mode="none"] #settings-groq-card {
+    display: none !important;
+}
+
+/* Show quick Dashboard messaging bar ONLY in "messaging" mode */
+#dash-msg-prompt-form {
+    display: none;
+}
+
+:root[data-ai-mode="messaging"] #dash-msg-prompt-form {
+    display: flex;
+}
+
+.dash-msg-channel-select {
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(52, 211, 153, 0.32);
+    color: #a7f3d0;
+    border-radius: 9999px;
+    padding: 0.35rem 0.7rem;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    outline: none;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.dash-msg-channel-select option {
+    background: #0b110f;
+    color: #f4f7f6;
+}
+
+.ai-mode-option-btn.is-active {
+    background: linear-gradient(90deg, rgba(16, 185, 129, 0.24) 0%, rgba(16, 185, 129, 0.12) 100%) !important;
+    border-color: rgba(52, 211, 153, 0.6) !important;
+    color: #ecfdf5 !important;
+    font-weight: 700;
+    box-shadow: 0 0 14px -6px rgba(52, 211, 153, 0.65);
+}
+
+
 
 
 

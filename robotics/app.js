@@ -518,6 +518,9 @@ function setButtonActiveNeon(btn, isActive) {
 
 function switchHubTab(tab) {
     if (!ALL_HUB_TABS.includes(tab)) return;
+    if (tab === 'agent' && typeof getAiMode === 'function' && getAiMode() !== 'ai') {
+        tab = getAiMode() === 'messaging' ? 'chat' : 'dashboard';
+    }
     hubState.activeTab = tab;
 
     ALL_HUB_TABS.forEach((key) => {
@@ -1473,6 +1476,7 @@ function renderChannelSidebar(channels) {
             '<span class="text-[10px] text-emerald-300/70 flex-shrink-0 ml-2">' + escapeHtml(ch.description || 'GROUP') + '</span>' +
         '</button>';
     }).join('');
+    if (typeof syncDashboardMsgChannels === 'function') syncDashboardMsgChannels(channels);
 }
 
 function selectChatChannel(channel) {
@@ -1482,6 +1486,7 @@ function selectChatChannel(channel) {
 
     const titleEl = document.getElementById('active-channel-title');
     if (titleEl) titleEl.textContent = channel;
+    if (typeof syncChatComposerPlaceholder === 'function') syncChatComposerPlaceholder();
 
     document.querySelectorAll('.channel-btn').forEach((btn) => {
         const active = btn.getAttribute('data-channel') === channel;
@@ -4136,7 +4141,205 @@ function writeUiPrefs(next) {
     try { localStorage.setItem(UI_PREFS_KEY, JSON.stringify(next)); } catch {}
 }
 
+let aiModeControlsBound = false;
+
+function getAiMode() {
+    const raw = readUiPrefs().aiMode;
+    return (raw === 'messaging' || raw === 'none') ? raw : 'ai';
+}
+
+function syncChatComposerPlaceholder() {
+    const input = document.getElementById('chat-message-input');
+    if (!input) return;
+    const ch = hubState.activeChannel || '#general';
+    input.placeholder = getAiMode() === 'ai'
+        ? `Message ${ch} or type @groq <question>...`
+        : `Message ${ch}...`;
+}
+
+function syncDashboardMsgChannels(channels) {
+    const sel = document.getElementById('dash-msg-channel');
+    if (!sel || !Array.isArray(channels) || !channels.length) return;
+    const prev = sel.value || hubState.activeChannel || '#general';
+    sel.innerHTML = '';
+    channels.forEach((ch) => {
+        const name = String(ch?.name || '').trim();
+        if (!name) return;
+        const opt = document.createElement('option');
+        opt.value = name;
+        opt.textContent = name;
+        sel.appendChild(opt);
+    });
+    if ([...sel.options].some((o) => o.value === prev)) {
+        sel.value = prev;
+    }
+    const msgInput = document.getElementById('dash-msg-input');
+    if (msgInput && sel.value) {
+        msgInput.placeholder = `Send a quick message to ${sel.value}...`;
+    }
+}
+
+function bindAiModeControls() {
+    if (aiModeControlsBound) return;
+    aiModeControlsBound = true;
+
+    document.querySelectorAll('[data-ai-mode-choice]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const choice = btn.getAttribute('data-ai-mode-choice');
+            setAiMode(choice);
+        });
+    });
+
+    const msgForm = document.getElementById('dash-msg-prompt-form');
+    if (msgForm) {
+        msgForm.addEventListener('submit', submitDashboardQuickMessage);
+    }
+
+    const msgSel = document.getElementById('dash-msg-channel');
+    if (msgSel) {
+        msgSel.addEventListener('change', () => {
+            const msgInput = document.getElementById('dash-msg-input');
+            if (msgInput) msgInput.placeholder = `Send a quick message to ${msgSel.value || '#general'}...`;
+        });
+    }
+}
+
+function applyAiModeUI(mode) {
+    const root = document.documentElement;
+    const aiDisabled = mode !== 'ai';
+    if (aiDisabled) root.setAttribute('data-ai-mode', mode);
+    else root.removeAttribute('data-ai-mode');
+
+    const toolsLabel = document.getElementById('hub-nav-tools-label');
+    if (toolsLabel) toolsLabel.textContent = aiDisabled ? 'Code & Tools' : 'Code & AI';
+    const toolsCount = document.getElementById('hub-nav-tools-count');
+    if (toolsCount) toolsCount.textContent = aiDisabled ? '2' : '3';
+
+    const chipLabel = document.getElementById('dash-chip-settings-label');
+    if (chipLabel) chipLabel.textContent = aiDisabled ? 'Settings & Theme' : 'Admin & AI Key';
+
+    const cardTitle = document.getElementById('dash-card-settings-title');
+    if (cardTitle) cardTitle.textContent = aiDisabled ? 'Settings, Theme & Export' : 'AI Key, Export & Design';
+    const cardDesc = document.getElementById('dash-card-settings-desc');
+    if (cardDesc) {
+        cardDesc.textContent = aiDisabled
+            ? 'Customize workspace preferences, accent colors, TBA config, or export/delete data.'
+            : 'Upload an encrypted team Groq key, customize accent colors, or export/delete data.';
+    }
+
+    const settingsTitle = document.getElementById('settings-page-title');
+    if (settingsTitle) settingsTitle.textContent = aiDisabled ? 'Team Settings & Preferences' : 'Team Settings & AI Key';
+    const settingsDesc = document.getElementById('settings-page-desc');
+    if (settingsDesc) {
+        settingsDesc.textContent = aiDisabled
+            ? 'Customize Infinity Net for your account, configure team TBA stats access, and manage admin data export or deletion.'
+            : "Manage your team's encrypted Groq API key, customize Infinity Net's look, and handle admin-only data export or deletion.";
+    }
+
+    document.querySelectorAll('[data-ai-mode-choice]').forEach((btn) => {
+        const active = btn.getAttribute('data-ai-mode-choice') === mode;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+
+    const noteEl = document.getElementById('settings-ai-mode-note');
+    if (noteEl) {
+        if (mode === 'messaging') {
+            noteEl.textContent = 'AI is completely hidden for you and replaced with a quick Team Messaging bar on your Dashboard. Available for every permission (Member, Captain, Admin).';
+        } else if (mode === 'none') {
+            noteEl.textContent = 'All AI prompts, sidebar entries, chat @groq triggers, and AI cards are completely hidden for you. Available for every permission (Member, Captain, Admin).';
+        } else {
+            noteEl.textContent = 'AI tools are enabled. Switch to Replace with Messaging or Hide Completely anytime — works for every permission (Member, Captain, Admin).';
+        }
+    }
+
+    syncChatComposerPlaceholder();
+
+    if (aiDisabled && hubState.activeTab === 'agent') {
+        switchHubTab(mode === 'messaging' ? 'chat' : 'dashboard');
+    }
+}
+
+function setAiMode(mode) {
+    const clean = (mode === 'messaging' || mode === 'none') ? mode : 'ai';
+    const prefs = readUiPrefs();
+    prefs.aiMode = clean;
+    writeUiPrefs(prefs);
+    applyAiModeUI(clean);
+    const label = clean === 'messaging'
+        ? 'AI replaced with Team Messaging'
+        : clean === 'none'
+            ? 'All AI features hidden'
+            : 'AI features enabled';
+    showHubToast(label);
+}
+
+async function submitDashboardQuickMessage(e) {
+    e.preventDefault();
+    if (!hubState.user) {
+        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        showHubToast('Please sign in first', true);
+        return;
+    }
+    const sel = document.getElementById('dash-msg-channel');
+    const input = document.getElementById('dash-msg-input');
+    const btn = document.getElementById('dash-msg-submit-btn');
+    const statusEl = document.getElementById('dash-msg-status');
+    const channel = (sel?.value || hubState.activeChannel || '#general').trim();
+    const body = String(input?.value || '').trim();
+    if (!body) return;
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/messages', {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                action: 'post_message',
+                group_id: hubState.user.group_id,
+                scope: 'group',
+                channel,
+                body
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+            logoutOperatorSession();
+            showHubToast('Session expired — please sign in again', true);
+            return;
+        }
+        if (!res.ok) throw new Error(data.error || 'Failed to send message');
+
+        if (input) input.value = '';
+        hubState.activeChannel = channel;
+        showHubToast(`Sent to ${channel}`);
+        if (statusEl) {
+            statusEl.innerHTML = '';
+            const textSpan = document.createElement('span');
+            textSpan.textContent = `Sent to ${channel} · `;
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'underline text-emerald-200 hover:text-white';
+            openBtn.textContent = `Open ${channel} →`;
+            openBtn.addEventListener('click', () => {
+                statusEl.classList.add('hidden');
+                selectChatChannel(channel);
+                switchHubTab('chat');
+            });
+            statusEl.appendChild(textSpan);
+            statusEl.appendChild(openBtn);
+            statusEl.classList.remove('hidden');
+        }
+    } catch (err) {
+        showHubToast(err.message || 'Could not send message', true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
 function applySavedUiPrefs() {
+    bindAiModeControls();
     const prefs = readUiPrefs();
     const root = document.documentElement;
     const accent = prefs.accent || 'emerald';
@@ -4145,6 +4348,7 @@ function applySavedUiPrefs() {
     const fontScale = prefs.fontScale || 'md';
     const radius = prefs.radius || 'rounded';
     const glow = prefs.glow || 'on';
+    const aiMode = getAiMode();
 
     if (accent === 'emerald') root.removeAttribute('data-accent');
     else root.setAttribute('data-accent', accent);
@@ -4158,6 +4362,8 @@ function applySavedUiPrefs() {
     else root.setAttribute('data-radius', radius);
     if (glow === 'on') root.removeAttribute('data-glow');
     else root.setAttribute('data-glow', 'off');
+
+    applyAiModeUI(aiMode);
 
     const tagEl = document.getElementById('dash-tagline');
     const tagInput = document.getElementById('settings-tagline-input');
@@ -4217,6 +4423,7 @@ function renderDashboardHome() {
 
 async function submitDashboardPrompt(e) {
     e.preventDefault();
+    if (getAiMode() !== 'ai') return;
     const input = document.getElementById('dash-agent-prompt');
     const btn = document.getElementById('dash-agent-submit-btn');
     const area = document.getElementById('dash-ai-response-area');
@@ -4310,6 +4517,7 @@ function appendChatEmoji(emoji) {
 }
 
 function insertAtGroq() {
+    if (getAiMode() !== 'ai') return;
     const input = document.getElementById('chat-message-input');
     if (!input) return;
     if (!/^@groq\b/i.test(input.value)) {
