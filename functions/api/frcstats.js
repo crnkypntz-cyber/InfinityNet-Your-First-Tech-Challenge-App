@@ -4,107 +4,73 @@
 // Edge proxy for Statbotics v3 API (EPA, W-L-T, global/country ranks) and
 // The Blue Alliance (TBA) v3 API (event ranks, statuses, and matches).
 // Keeps strict CSP connect-src 'self' intact.
-// Optional Pages Secret: TBA_API_KEY (X-TBA-Auth-Key header).
 // ============================================================================
 
+import {
+    methodNotAllowed,
+    getAesKeys,
+    tryDecryptField,
+    getSession,
+    ensureModuleTables
+} from '../_lib/shared.js';
+
 const UPSTREAM_TIMEOUT_MS = 8000;
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-const AES_IV_BYTES = 12;
-const AES_GCM_TAG_BYTES = 16;
-const ENVELOPE_REGEX = /^v\d+:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/;
 
-function base64ToBytes(b64) {
-    const binary = atob(b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes;
-}
-
-async function sha256Hex(text) {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
-    let hex = '';
-    for (const b of digest) hex += b.toString(16).padStart(2, '0');
-    return hex;
-}
-
-function isEncryptedEnvelope(value) {
-    if (typeof value !== 'string' || !ENVELOPE_REGEX.test(value)) return false;
-    const parts = value.split(':');
+async function resolveTeamTbaConfig(request, env) {
+    let defaultYear = null;
     try {
-        return base64ToBytes(parts[1]).byteLength === AES_IV_BYTES &&
-               base64ToBytes(parts[2]).byteLength >= AES_GCM_TAG_BYTES;
-    } catch {
-        return false;
-    }
-}
-
-async function importAesKey(base64Secret) {
-    const raw = base64ToBytes(String(base64Secret || '').trim());
-    if (raw.byteLength !== 32) return null;
-    return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['decrypt']);
-}
-
-async function resolveTeamTbaKey(request, env) {
-    // 1. Check authenticated team's encrypted key in D1 (no secrets file needed)
-    try {
-        const direct = request.headers.get('X-Session-Token');
-        const auth = request.headers.get('Authorization') || '';
-        const token = (direct && direct.trim())
-            ? direct.trim()
-            : (auth.startsWith('Bearer ') ? auth.slice(7).trim() : null);
-
-        if (token && /^[A-Za-z0-9_-]{43}$/.test(token) && env?.DB && env?.DATA_ENCRYPTION_KEY) {
-            const tokenHash = await sha256Hex(token);
-            const user = await env.DB.prepare(
-                `SELECT u.group_id
-                 FROM sessions s
-                 JOIN users u ON u.id = s.user_id AND u.group_id = s.group_id
-                 WHERE s.token_hash = ? AND s.revoked_at IS NULL
-                   AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
-            ).bind(tokenHash).first();
-
-            if (user?.group_id) {
+        if (env?.DB) {
+            const session = await getSession(request, env);
+            if (session?.group_id) {
+                await ensureModuleTables(env, 'frc_config');
                 const row = await env.DB.prepare(
-                    `SELECT tba_api_key_ciphertext FROM team_frc_config WHERE group_id = ?`
-                ).bind(user.group_id).first().catch(() => null);
+                    `SELECT tba_api_key_ciphertext, default_year FROM team_frc_config WHERE group_id = ?`
+                ).bind(session.group_id).first().catch(() => null);
 
-                if (row?.tba_api_key_ciphertext && isEncryptedEnvelope(row.tba_api_key_ciphertext)) {
-                    const parts = row.tba_api_key_ciphertext.split(':');
-                    const ver = Number(parts[0].slice(1));
-                    const secret = ver === 1 ? env.DATA_ENCRYPTION_KEY : env[`DATA_ENCRYPTION_KEY_V${ver}`];
-                    const aesKey = secret ? await importAesKey(secret) : null;
-                    if (aesKey) {
-                        const params = {
-                            name: 'AES-GCM',
-                            iv: base64ToBytes(parts[1]),
-                            additionalData: encoder.encode(`frc_config:${user.group_id}`)
-                        };
-                        const pt = await crypto.subtle.decrypt(params, aesKey, base64ToBytes(parts[2]));
-                        const decoded = decoder.decode(pt).trim();
-                        if (decoded) return { key: decoded, source: 'team' };
+                if (row?.default_year && Number.isInteger(Number(row.default_year))) {
+                    defaultYear = Number(row.default_year);
+                }
+                if (row?.tba_api_key_ciphertext) {
+                    const { keysByVersion } = await getAesKeys(env);
+                    const decoded = (await tryDecryptField(
+                        row.tba_api_key_ciphertext,
+                        keysByVersion,
+                        `frc_config:${session.group_id}`,
+                        '',
+                        { passthroughPlaintext: false }
+                    )).trim();
+                    if (decoded) {
+                        return { key: decoded, source: 'team', defaultYear, isAuth: true };
                     }
                 }
+                const envKey = String(env?.TBA_API_KEY || '').trim();
+                return {
+                    key: envKey,
+                    source: envKey ? 'server' : 'none',
+                    defaultYear,
+                    isAuth: true
+                };
             }
         }
     } catch {
         // Fall through to optional env fallback
     }
 
-    // 2. Optional server-level fallback if set
     const envKey = String(env?.TBA_API_KEY || '').trim();
-    if (envKey) return { key: envKey, source: 'server' };
-    return { key: '', source: 'none' };
+    return { key: envKey, source: envKey ? 'server' : 'none', defaultYear: null, isAuth: false };
 }
 
-function jsonResponse(payload, status = 200, maxAge = 120) {
-    return new Response(JSON.stringify(payload), {
-        status,
-        headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': `public, max-age=${maxAge}`
-        }
+function statsResponse(payload, status = 200, { isPrivate = false, maxAge = 120 } = {}) {
+    const headers = new Headers({
+        'Content-Type': 'application/json; charset=utf-8'
     });
+    if (status >= 400 || isPrivate || maxAge <= 0) {
+        headers.set('Cache-Control', 'private, no-store');
+    } else {
+        headers.set('Cache-Control', `public, max-age=${maxAge}`);
+        headers.set('Vary', 'Authorization, X-Session-Token');
+    }
+    return new Response(JSON.stringify(payload), { status, headers });
 }
 
 async function fetchJsonSafe(url, extraHeaders = {}) {
@@ -112,20 +78,17 @@ async function fetchJsonSafe(url, extraHeaders = {}) {
         const res = await fetch(url, {
             headers: {
                 'Accept': 'application/json',
-                'User-Agent': 'InfinityNet-FRC-ScoutingHub/1.0',
+                'User-Agent': 'InfinityNet-FRC-ScoutingHub/1.1',
                 ...extraHeaders
             },
             signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
         });
-        if (!res.ok) {
-            return { ok: false, status: res.status, data: null };
-        }
+        if (!res.ok) return { ok: false, status: res.status, data: null };
         const type = res.headers.get('Content-Type') || '';
         if (!type.includes('json')) {
             return { ok: false, status: 502, data: null, error: 'Upstream returned non-JSON' };
         }
-        const data = await res.json();
-        return { ok: true, status: res.status, data };
+        return { ok: true, status: res.status, data: await res.json() };
     } catch (err) {
         return { ok: false, status: 502, data: null, error: err?.message || String(err) };
     }
@@ -177,20 +140,21 @@ function formatTbaMatchLabel(m) {
     return `${prefix}${m.set_number}-${m.match_number}`;
 }
 
-export async function onRequestGet(context) {
-    const { request, env } = context;
+async function handleGet(request, env) {
     const url = new URL(request.url);
-    const teamRaw = String(url.searchParams.get('team') || '').replace(/[^\d]/g, '').slice(0, 5);
-    const currentYear = new Date().getUTCFullYear();
-    const yearRaw = String(url.searchParams.get('year') || currentYear).replace(/[^\d]/g, '').slice(0, 4);
-
-    if (!teamRaw || Number(teamRaw) <= 0) {
-        return jsonResponse({ error: 'Valid numeric ?team= parameter is required.' }, 400, 0);
+    const teamRaw = String(url.searchParams.get('team') || '').trim();
+    if (!/^\d{1,5}$/.test(teamRaw) || Number(teamRaw) <= 0) {
+        return statsResponse({ error: 'Valid numeric ?team= parameter is required.' }, 400, { isPrivate: true });
     }
-
     const teamNumber = Number(teamRaw);
-    const yearNum = Number(yearRaw);
-    const year = (yearNum >= 2002 && yearNum <= currentYear + 1) ? yearNum : currentYear;
+
+    const resolvedTba = await resolveTeamTbaConfig(request, env);
+    const currentYear = new Date().getUTCFullYear();
+    const yearParam = url.searchParams.get('year');
+    const yearCandidate = yearParam
+        ? Number(String(yearParam).replace(/[^\d]/g, '').slice(0, 4))
+        : (resolvedTba.defaultYear || currentYear);
+    const year = (yearCandidate >= 2002 && yearCandidate <= currentYear + 1) ? yearCandidate : currentYear;
 
     const statboticsBase = 'https://api.statbotics.io/v3';
     const requests = [
@@ -198,7 +162,6 @@ export async function onRequestGet(context) {
         fetchJsonSafe(`${statboticsBase}/team_year/${encodeURIComponent(teamNumber)}/${encodeURIComponent(year)}`)
     ];
 
-    const resolvedTba = await resolveTeamTbaKey(request, env);
     const tbaKey = resolvedTba.key;
     const tbaHeaders = tbaKey ? { 'X-TBA-Auth-Key': tbaKey } : null;
     if (tbaHeaders) {
@@ -290,13 +253,16 @@ export async function onRequestGet(context) {
                     else if (winning === alliance) outcome = 'win';
                     else outcome = 'loss';
                 }
+                const matchTime = played
+                    ? (m.actual_time || m.time || m.predicted_time || null)
+                    : (m.predicted_time || m.time || null);
                 return {
                     key: m.key,
                     eventKey: m.event_key || '',
                     label: formatTbaMatchLabel(m),
                     compLevel: m.comp_level || '',
                     matchNumber: m.match_number ?? 0,
-                    time: m.predicted_time || m.time || m.actual_time || null,
+                    time: matchTime,
                     actualTime: m.actual_time || null,
                     alliance,
                     redScore: played ? redScore : null,
@@ -304,12 +270,15 @@ export async function onRequestGet(context) {
                     outcome,
                     played
                 };
-            }).sort((a, b) => Number(b.time || 0) - Number(a.time || 0)).slice(0, 40);
-        } else if (tbaEventsRes.status === 401 || tbaStatusesRes.status === 401) {
+            }).sort((a, b) => Number(b.time || 0) - Number(a.time || 0)).slice(0, 80);
+        } else if (tbaEventsRes.status === 401 || tbaStatusesRes.status === 401 || tbaMatchesRes.status === 401) {
             tbaStatus = {
                 configured: true,
+                source: resolvedTba.source,
                 ok: false,
-                message: 'TBA_API_KEY was rejected by The Blue Alliance (401).'
+                message: resolvedTba.source === 'team'
+                    ? 'Your team TBA API key was rejected by The Blue Alliance (HTTP 401). Update it in Settings.'
+                    : 'Server TBA_API_KEY was rejected by The Blue Alliance (HTTP 401).'
             };
         }
     }
@@ -317,25 +286,36 @@ export async function onRequestGet(context) {
     const statboticsOk = Boolean(statboticsProfile || statboticsYear);
     if (!statboticsOk && !tbaStatus.ok) {
         if (sbTeamRes.status === 404 && sbYearRes.status === 404) {
-            return jsonResponse({ error: `FRC Team #${teamNumber} was not found on Statbotics.` }, 404, 60);
+            return statsResponse({ error: `FRC Team #${teamNumber} was not found on Statbotics.` }, 404, { isPrivate: true });
         }
-        return jsonResponse({ error: 'Unable to reach Statbotics or TBA right now. Try again shortly.' }, 502, 0);
+        return statsResponse({ error: 'Unable to reach Statbotics or TBA right now. Try again shortly.' }, 502, { isPrivate: true });
     }
 
-    return jsonResponse({
-        teamNumber,
-        year,
-        fetchedAt: new Date().toISOString(),
-        statbotics: {
-            ok: statboticsOk,
-            profile: statboticsProfile,
-            season: statboticsYear
+    return statsResponse(
+        {
+            teamNumber,
+            year,
+            fetchedAt: new Date().toISOString(),
+            statbotics: {
+                ok: statboticsOk,
+                profile: statboticsProfile,
+                season: statboticsYear
+            },
+            tba: {
+                ...tbaStatus,
+                bestRank: tbaBestRank,
+                events: tbaEvents,
+                matches: tbaMatches
+            }
         },
-        tba: {
-            ...tbaStatus,
-            bestRank: tbaBestRank,
-            events: tbaEvents,
-            matches: tbaMatches
-        }
-    }, 200, resolvedTba.source === 'team' ? 0 : 120);
+        200,
+        { isPrivate: resolvedTba.isAuth || resolvedTba.source === 'team', maxAge: 120 }
+    );
+}
+
+export async function onRequest({ request, env }) {
+    if (request.method.toUpperCase() === 'GET') {
+        return handleGet(request, env);
+    }
+    return methodNotAllowed('GET');
 }

@@ -6,43 +6,68 @@
 // fullscreen present mode, and optimistic concurrency via `revision`).
 // ============================================================================
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+import {
+    json,
+    methodNotAllowed,
+    readJson,
+    mapDbError,
+    cleanString,
+    HEX_COLOR_REGEX,
+    checkRuntimeConfig,
+    getAesKeys,
+    encryptField,
+    tryDecryptField,
+    resolveUsername,
+    ensureModuleTables,
+    requireAuth
+} from '../_lib/shared.js';
 
 const ALLOWED_LAYOUTS = new Set(['title', 'title-body', 'two-column', 'image-right', 'blank']);
-const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{3,8}$/;
-const AES_IV_BYTES = 12;
-const AES_GCM_TAG_BYTES = 16;
-const ENVELOPE_REGEX = /^v\d+:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/;
-
-function json(body, init = {}) {
-    const headers = new Headers(init.headers || {});
-    if (!headers.has('Content-Type')) {
-        headers.set('Content-Type', 'application/json; charset=utf-8');
-    }
-    if (!headers.has('Cache-Control')) {
-        headers.set('Cache-Control', 'no-store');
-    }
-    return new Response(JSON.stringify(body), { ...init, headers });
-}
-
-function cleanString(value, maxLen = 500) {
-    if (typeof value !== 'string') return '';
-    return value.replace(/\r\n/g, '\n').trim().slice(0, maxLen);
-}
+const ALLOWED_ALIGNS = new Set(['left', 'center', 'right']);
+const ALLOWED_SIZES = new Set(['compact', 'normal', 'large']);
+const ALLOWED_TRANSITIONS = new Set(['none', 'fade', 'slide']);
+const MAX_PORTFOLIO_JSON_BYTES = 524_288; // 512 KB
+const MAX_DATA_IMAGE_CHARS = 120_000;
 
 function sanitizeImageUrl(raw) {
     const s = String(raw || '').trim();
     if (!s) return '';
-    if (/^https:\/\//i.test(s) || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)) {
-        return s.slice(0, 6000);
+    if (/^https:\/\//i.test(s)) return s.slice(0, 2000);
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)) {
+        return s.length <= MAX_DATA_IMAGE_CHARS ? s : '';
     }
     return '';
 }
 
-const ALLOWED_ALIGNS = new Set(['left', 'center', 'right']);
-const ALLOWED_SIZES = new Set(['compact', 'normal', 'large']);
-const ALLOWED_TRANSITIONS = new Set(['none', 'fade', 'slide']);
+function normalizeSlide(s, i = 0) {
+    const layout = ALLOWED_LAYOUTS.has(String(s.layout || '')) ? String(s.layout) : 'title-body';
+    const bgColor = HEX_COLOR_REGEX.test(String(s.bgColor || '')) ? String(s.bgColor) : '#0b110f';
+    const accentColor = HEX_COLOR_REGEX.test(String(s.accentColor || '')) ? String(s.accentColor) : '#34d399';
+    const align = ALLOWED_ALIGNS.has(String(s.align || '')) ? String(s.align) : (layout === 'title' ? 'center' : 'left');
+    const fontSize = ALLOWED_SIZES.has(String(s.fontSize || '')) ? String(s.fontSize) : 'normal';
+    const transition = ALLOWED_TRANSITIONS.has(String(s.transition || '')) ? String(s.transition) : 'fade';
+    const id = cleanString(String(s.id || `s_${i + 1}_${crypto.randomUUID().slice(0, 6)}`), 40);
+    // Backward-compat: preserve older AI-created `s.notes` as `speakerNotes`
+    const rawSpeaker = typeof s.speakerNotes === 'string'
+        ? s.speakerNotes
+        : (typeof s.notes === 'string' ? s.notes : '');
+    return {
+        id: id || `s_${i + 1}`,
+        layout,
+        title: cleanString(typeof s.title === 'string' ? s.title : '', 160),
+        subtitle: cleanString(typeof s.subtitle === 'string' ? s.subtitle : '', 240),
+        body: typeof s.body === 'string' ? s.body.replace(/\r\n/g, '\n').slice(0, 3000) : '',
+        body2: typeof s.body2 === 'string' ? s.body2.replace(/\r\n/g, '\n').slice(0, 3000) : '',
+        imageUrl: sanitizeImageUrl(s.imageUrl),
+        bgColor,
+        accentColor,
+        align,
+        fontSize,
+        transition,
+        footer: cleanString(typeof s.footer === 'string' ? s.footer : '', 100),
+        speakerNotes: rawSpeaker.replace(/\r\n/g, '\n').slice(0, 2000)
+    };
+}
 
 function sanitizeSlides(rawSlides) {
     if (!Array.isArray(rawSlides) || rawSlides.length < 1 || rawSlides.length > 50) {
@@ -54,208 +79,13 @@ function sanitizeSlides(rawSlides) {
         if (!s || typeof s !== 'object') {
             return { error: `Slide ${i + 1} is invalid.` };
         }
-        const layout = ALLOWED_LAYOUTS.has(String(s.layout || '')) ? String(s.layout) : 'title-body';
-        const bgColor = HEX_COLOR_REGEX.test(String(s.bgColor || '')) ? String(s.bgColor) : '#0b110f';
-        const accentColor = HEX_COLOR_REGEX.test(String(s.accentColor || '')) ? String(s.accentColor) : '#34d399';
-        const align = ALLOWED_ALIGNS.has(String(s.align || '')) ? String(s.align) : (layout === 'title' ? 'center' : 'left');
-        const fontSize = ALLOWED_SIZES.has(String(s.fontSize || '')) ? String(s.fontSize) : 'normal';
-        const transition = ALLOWED_TRANSITIONS.has(String(s.transition || '')) ? String(s.transition) : 'fade';
-        const id = cleanString(String(s.id || `s_${i + 1}_${crypto.randomUUID().slice(0, 6)}`), 40);
-        slides.push({
-            id: id || `s_${i + 1}`,
-            layout,
-            title: cleanString(typeof s.title === 'string' ? s.title : '', 160),
-            subtitle: cleanString(typeof s.subtitle === 'string' ? s.subtitle : '', 240),
-            body: typeof s.body === 'string' ? s.body.replace(/\r\n/g, '\n').slice(0, 3000) : '',
-            body2: typeof s.body2 === 'string' ? s.body2.replace(/\r\n/g, '\n').slice(0, 3000) : '',
-            imageUrl: sanitizeImageUrl(s.imageUrl),
-            bgColor,
-            accentColor,
-            align,
-            fontSize,
-            transition,
-            footer: cleanString(typeof s.footer === 'string' ? s.footer : '', 100),
-            speakerNotes: typeof s.speakerNotes === 'string' ? s.speakerNotes.replace(/\r\n/g, '\n').slice(0, 2000) : ''
-        });
+        slides.push(normalizeSlide(s, i));
     }
     return { slides };
 }
 
-async function readJson(request, maxBytes = 196_608) {
-    const lenHeader = Number(request.headers.get('Content-Length') || 0);
-    if (lenHeader > maxBytes) {
-        return { ok: false, error: 'Deck payload too large.' };
-    }
-    let text;
-    try {
-        text = await request.text();
-    } catch {
-        return { ok: false, error: 'Unable to read request body.' };
-    }
-    if (encoder.encode(text).byteLength > maxBytes) {
-        return { ok: false, error: 'Deck payload too large.' };
-    }
-    if (!text.trim()) {
-        return { ok: false, error: 'Empty request body.' };
-    }
-    try {
-        const data = JSON.parse(text);
-        if (!data || typeof data !== 'object' || Array.isArray(data)) {
-            return { ok: false, error: 'Expected a JSON object.' };
-        }
-        return { ok: true, data };
-    } catch {
-        return { ok: false, error: 'Invalid JSON payload.' };
-    }
-}
-
-function bytesToBase64(bytes) {
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary);
-}
-
-function base64ToBytes(b64) {
-    const binary = atob(b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes;
-}
-
-async function sha256Hex(text) {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
-    let hex = '';
-    for (const b of digest) hex += b.toString(16).padStart(2, '0');
-    return hex;
-}
-
-async function importAesKey(base64Secret) {
-    const clean = typeof base64Secret === 'string' ? base64Secret.trim() : '';
-    if (!clean) throw new Error('Missing DATA_ENCRYPTION_KEY secret');
-    const raw = base64ToBytes(clean);
-    if (raw.byteLength !== 32) {
-        throw new Error('DATA_ENCRYPTION_KEY must decode to exactly 32 bytes (256 bits)');
-    }
-    return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-}
-
-async function getAesKeys(env) {
-    const keysByVersion = {};
-    if (env.DATA_ENCRYPTION_KEY) {
-        keysByVersion[1] = await importAesKey(env.DATA_ENCRYPTION_KEY);
-    }
-    for (let v = 2; v <= 10; v++) {
-        const secret = env[`DATA_ENCRYPTION_KEY_V${v}`];
-        if (secret) keysByVersion[v] = await importAesKey(secret);
-    }
-    const activeVersion = Number(env.ACTIVE_KEY_VERSION || '1');
-    if (!Number.isInteger(activeVersion) || activeVersion < 1 || activeVersion > 10 || !keysByVersion[activeVersion]) {
-        throw new Error(`Missing DATA_ENCRYPTION_KEY for active version ${activeVersion}`);
-    }
-    return { activeVersion, activeAesKey: keysByVersion[activeVersion], keysByVersion };
-}
-
 function portfolioAad(groupId, authorUserId) {
     return `pf:${groupId}:${authorUserId}`;
-}
-
-function isEncryptedEnvelope(value) {
-    if (typeof value !== 'string' || !ENVELOPE_REGEX.test(value)) return false;
-    const parts = value.split(':');
-    try {
-        return (
-            base64ToBytes(parts[1]).byteLength === AES_IV_BYTES &&
-            base64ToBytes(parts[2]).byteLength >= AES_GCM_TAG_BYTES
-        );
-    } catch {
-        return false;
-    }
-}
-
-async function encryptField(plaintext, aesKey, { keyVersion = 1, aad = '' } = {}) {
-    const iv = crypto.getRandomValues(new Uint8Array(AES_IV_BYTES));
-    const params = { name: 'AES-GCM', iv };
-    if (aad) params.additionalData = encoder.encode(aad);
-    const cipherBuf = await crypto.subtle.encrypt(params, aesKey, encoder.encode(plaintext));
-    return `v${keyVersion}:${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(cipherBuf))}`;
-}
-
-async function tryDecryptField(stored, keysByVersion, aad, fallback) {
-    if (!stored || !isEncryptedEnvelope(stored)) return fallback;
-    const parts = stored.split(':');
-    const version = Number(parts[0].slice(1));
-    const aesKey = keysByVersion[version];
-    if (!aesKey) return fallback;
-    try {
-        const params = { name: 'AES-GCM', iv: base64ToBytes(parts[1]) };
-        if (aad) params.additionalData = encoder.encode(aad);
-        const plainBuf = await crypto.subtle.decrypt(params, aesKey, base64ToBytes(parts[2]));
-        return decoder.decode(plainBuf);
-    } catch (err) {
-        console.error('Portfolio decrypt failed:', err?.message || err);
-        return fallback;
-    }
-}
-
-async function resolveUsername(groupId, rawUsername, usernameCt, keysByVersion) {
-    if (usernameCt && isEncryptedEnvelope(usernameCt)) {
-        return tryDecryptField(usernameCt, keysByVersion, `user:${groupId}:username`, String(rawUsername || 'operator'));
-    }
-    return String(rawUsername || '');
-}
-
-function readSessionHeader(request) {
-    const direct = request.headers.get('X-Session-Token');
-    if (direct && direct.trim()) return direct.trim();
-    const auth = request.headers.get('Authorization') || '';
-    if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
-    return null;
-}
-
-async function requireAuth(request, env) {
-    const token = readSessionHeader(request);
-    if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
-        return { response: json({ error: 'Authentication required.' }, { status: 401 }) };
-    }
-    const tokenHash = await sha256Hex(token);
-    const user = await env.DB.prepare(
-        `SELECT u.id, u.group_id, u.username, u.username_ciphertext, u.role
-         FROM sessions s
-         JOIN users u ON u.id = s.user_id AND u.group_id = s.group_id
-         WHERE s.token_hash = ?
-           AND s.revoked_at IS NULL
-           AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
-    )
-        .bind(tokenHash)
-        .first();
-    if (!user) {
-        return { response: json({ error: 'Authentication required.' }, { status: 401 }) };
-    }
-    const { keysByVersion } = await getAesKeys(env);
-    const username = await resolveUsername(user.group_id, user.username, user.username_ciphertext, keysByVersion);
-    return { session: { user_id: user.id, group_id: user.group_id, username, role: user.role } };
-}
-
-function checkRuntimeConfig(env) {
-    const missing = [];
-    if (!env?.DB || typeof env.DB.prepare !== 'function') missing.push('D1 binding "DB"');
-    const activeVersion = Number(env?.ACTIVE_KEY_VERSION || '1');
-    const activeKeyName = activeVersion === 1 ? 'DATA_ENCRYPTION_KEY' : `DATA_ENCRYPTION_KEY_V${activeVersion}`;
-    if (!env?.[activeKeyName]) missing.push(`secret "${activeKeyName}"`);
-    return missing;
-}
-
-function mapDbError(err) {
-    const msg = String(err?.message || err || '');
-    if (msg.includes('no such table') || msg.includes('no such column')) {
-        console.error('Portfolios schema mismatch:', msg);
-        return json(
-            { error: 'Portfolios table is not ready. Apply the latest schema.sql migration to D1.' },
-            { status: 503 }
-        );
-    }
-    console.error('Portfolios DB error:', msg);
-    return json({ error: 'Database operation failed.' }, { status: 500 });
 }
 
 async function formatDeckRow(row, keysByVersion) {
@@ -269,7 +99,7 @@ async function formatDeckRow(row, keysByVersion) {
     let slides = [];
     try {
         const parsed = JSON.parse(slidesRaw);
-        if (Array.isArray(parsed)) slides = parsed;
+        if (Array.isArray(parsed)) slides = parsed.map((s, i) => (s && typeof s === 'object' ? normalizeSlide(s, i) : null)).filter(Boolean);
     } catch {
         slides = [];
     }
@@ -279,6 +109,7 @@ async function formatDeckRow(row, keysByVersion) {
         title,
         slides,
         slide_count: slides.length || Number(row.slide_count) || 1,
+        author_user_id: row.author_user_id,
         author_username: authorUsername,
         last_edited_by_username: lastEditedByUsername,
         revision: Number(row.revision) || 1,
@@ -342,7 +173,7 @@ async function handlePost(request, env) {
     const { session, response } = await requireAuth(request, env);
     if (response) return response;
 
-    const parsed = await readJson(request);
+    const parsed = await readJson(request, MAX_PORTFOLIO_JSON_BYTES);
     if (!parsed.ok) return json({ error: parsed.error }, { status: 400 });
 
     const title = cleanString(parsed.data.title, 120) || 'Untitled Engineering Portfolio';
@@ -382,7 +213,7 @@ async function handleUpdate(request, env) {
     const { session, response } = await requireAuth(request, env);
     if (response) return response;
 
-    const parsed = await readJson(request);
+    const parsed = await readJson(request, MAX_PORTFOLIO_JSON_BYTES);
     if (!parsed.ok) return json({ error: parsed.error }, { status: 400 });
 
     const id = Number(parsed.data.id);
@@ -393,15 +224,17 @@ async function handleUpdate(request, env) {
     const existing = await fetchDeckById(env, id, session.group_id);
     if (!existing) return json({ error: 'Portfolio deck not found.' }, { status: 404 });
 
-    const expectedRev = parsed.data.expected_revision !== undefined ? Number(parsed.data.expected_revision) : null;
-    if (expectedRev !== null && (!Number.isInteger(expectedRev) || expectedRev !== Number(existing.revision))) {
-        return json(
-            {
-                error: 'This deck was edited by a teammate. Refresh to load the latest revision before saving.',
-                current_revision: Number(existing.revision)
-            },
-            { status: 409 }
-        );
+    if (parsed.data.expected_revision !== undefined && parsed.data.expected_revision !== null) {
+        const expectedRev = Number(parsed.data.expected_revision);
+        if (!Number.isInteger(expectedRev) || expectedRev !== Number(existing.revision)) {
+            return json(
+                {
+                    error: 'This deck was edited by a teammate. Refresh to load the latest revision before saving.',
+                    current_revision: Number(existing.revision)
+                },
+                { status: 409 }
+            );
+        }
     }
 
     const { activeVersion, activeAesKey, keysByVersion } = await getAesKeys(env);
@@ -418,11 +251,18 @@ async function handleUpdate(request, env) {
         if (slideCheck.error) return json({ error: slideCheck.error }, { status: 400 });
         nextSlides = slideCheck.slides;
     } else {
-        const raw = await tryDecryptField(existing.slides_ciphertext, keysByVersion, aad, '[]');
+        const raw = await tryDecryptField(existing.slides_ciphertext, keysByVersion, aad, '');
+        if (!raw) {
+            return json({ error: 'Unable to decrypt existing slides to update title safely.' }, { status: 500 });
+        }
         try {
-            nextSlides = JSON.parse(raw);
+            const parsedSlides = JSON.parse(raw);
+            nextSlides = Array.isArray(parsedSlides) ? parsedSlides.map((s, i) => normalizeSlide(s, i)) : [];
         } catch {
             nextSlides = [];
+        }
+        if (nextSlides.length < 1) {
+            return json({ error: 'Existing slides data could not be preserved.' }, { status: 500 });
         }
     }
 
@@ -488,20 +328,16 @@ export async function onRequest({ request, env }) {
     if (missing.length > 0) {
         return json({ error: `Server is not fully configured. Missing ${missing.join(', ')}.` }, { status: 503 });
     }
-
     const url = new URL(request.url);
     const method = request.method.toUpperCase();
-
     try {
+        await ensureModuleTables(env, 'portfolios');
         if (method === 'GET') return await handleGet(request, env, url);
         if (method === 'POST') return await handlePost(request, env);
         if (method === 'PUT' || method === 'PATCH') return await handleUpdate(request, env);
         if (method === 'DELETE') return await handleDelete(request, env, url);
-        return json(
-            { error: 'Method not allowed.' },
-            { status: 405, headers: { Allow: 'GET, POST, PUT, PATCH, DELETE' } }
-        );
+        return methodNotAllowed('GET, POST, PUT, PATCH, DELETE');
     } catch (err) {
-        return mapDbError(err);
+        return mapDbError(err, 'Portfolios API');
     }
 }

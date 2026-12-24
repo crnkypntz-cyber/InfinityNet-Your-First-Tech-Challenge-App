@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS teams (
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
     join_code_ciphertext TEXT DEFAULT NULL CHECK (join_code_ciphertext IS NULL OR join_code_ciphertext GLOB 'v[0-9]*:*:*'),
     join_code_blind_index TEXT DEFAULT NULL,
+    budget_cents INTEGER NOT NULL DEFAULT 0 CHECK (budget_cents >= 0),
+    registration_locked INTEGER NOT NULL DEFAULT 0 CHECK (registration_locked IN (0, 1)),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
@@ -57,6 +59,9 @@ CREATE TABLE IF NOT EXISTS users (
     totp_secret_ciphertext TEXT DEFAULT NULL CHECK (totp_secret_ciphertext IS NULL OR totp_secret_ciphertext GLOB 'v[0-9]*:*:*'),
     mfa_enabled INTEGER NOT NULL DEFAULT 0 CHECK (mfa_enabled IN (0, 1)),
     role TEXT NOT NULL DEFAULT 'MEMBER' CHECK (role IN ('ADMIN', 'CAPTAIN', 'MEMBER')),
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    subteam TEXT NOT NULL DEFAULT '' CHECK (length(subteam) <= 40),
+    title TEXT NOT NULL DEFAULT '' CHECK (length(title) <= 60),
     encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
@@ -81,6 +86,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT NOT NULL UNIQUE CHECK (length(token_hash) = 64),
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     group_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    device_label TEXT NOT NULL DEFAULT '',
+    last_used_at TEXT DEFAULT NULL,
     expires_at TEXT NOT NULL,
     revoked_at TEXT DEFAULT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
@@ -122,6 +129,7 @@ CREATE TABLE IF NOT EXISTS messages (
     is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
     reactions_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(reactions_json) AND json_type(reactions_json) = 'object'),
     poll_ciphertext TEXT DEFAULT NULL CHECK (poll_ciphertext IS NULL OR poll_ciphertext GLOB 'v[0-9]*:*:*'),
+    edited_at TEXT DEFAULT NULL,
     encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
@@ -173,6 +181,7 @@ CREATE TABLE IF NOT EXISTS scouting_logs (
     notes TEXT NOT NULL DEFAULT '' CHECK (length(notes) <= 280),
     scouted_by_user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
     scouted_by TEXT NOT NULL CHECK (length(trim(scouted_by)) > 0),
+    updated_at TEXT DEFAULT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
 
     CHECK (
@@ -510,9 +519,105 @@ CREATE TABLE IF NOT EXISTS team_frc_config (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
+-- ----------------------------------------------------------------------------
+-- 17. TEAM_TASKS TABLE (ENCRYPTED KANBAN & SUBTEAM ASSIGNMENTS)
+-- Titles and descriptions encrypted at rest (AAD: task:<group_id>).
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS team_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT NOT NULL REFERENCES teams(id) ON DELETE RESTRICT,
+    title_ciphertext TEXT NOT NULL CHECK (title_ciphertext GLOB 'v[0-9]*:*:*'),
+    description_ciphertext TEXT DEFAULT NULL CHECK (description_ciphertext IS NULL OR description_ciphertext GLOB 'v[0-9]*:*:*'),
+    subsystem TEXT NOT NULL DEFAULT 'GENERAL' CHECK (
+        subsystem IN ('GENERAL', 'DRIVETRAIN', 'INTAKE', 'OUTTAKE', 'AUTO', 'CAD', 'CODE', 'ELECTRICAL', 'STRATEGY', 'OUTREACH')
+    ),
+    status TEXT NOT NULL DEFAULT 'TODO' CHECK (status IN ('TODO', 'IN_PROGRESS', 'REVIEW', 'DONE')),
+    priority TEXT NOT NULL DEFAULT 'MEDIUM' CHECK (priority IN ('LOW', 'MEDIUM', 'HIGH', 'URGENT')),
+    assignee_user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
+    due_date TEXT NOT NULL DEFAULT '' CHECK (
+        due_date = '' OR (length(due_date) = 10 AND due_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')
+    ),
+    created_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    updated_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
 
+CREATE INDEX IF NOT EXISTS idx_team_tasks_group_status
+    ON team_tasks(group_id, status, due_date ASC, id DESC);
 
+-- ----------------------------------------------------------------------------
+-- 18. TEAM_ATTENDANCE TABLE (BUILD-SEASON HOURS & CHECK-IN/OUT)
+-- Notes encrypted at rest (AAD: att:<group_id>).
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS team_attendance (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT NOT NULL REFERENCES teams(id) ON DELETE RESTRICT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    session_date TEXT NOT NULL CHECK (
+        length(session_date) = 10 AND session_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+    ),
+    minutes INTEGER NOT NULL DEFAULT 0 CHECK (minutes >= 0 AND minutes <= 1440),
+    category TEXT NOT NULL DEFAULT 'BUILD' CHECK (
+        category IN ('BUILD', 'OUTREACH', 'COMPETITION', 'MEETING', 'DESIGN', 'CODE', 'OTHER')
+    ),
+    notes_ciphertext TEXT DEFAULT NULL CHECK (notes_ciphertext IS NULL OR notes_ciphertext GLOB 'v[0-9]*:*:*'),
+    checked_in_at TEXT DEFAULT NULL,
+    checked_out_at TEXT DEFAULT NULL,
+    status TEXT NOT NULL DEFAULT 'COMPLETED' CHECK (status IN ('ACTIVE', 'COMPLETED')),
+    logged_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
 
+CREATE INDEX IF NOT EXISTS idx_team_attendance_group_date
+    ON team_attendance(group_id, session_date DESC, id DESC);
 
+-- ----------------------------------------------------------------------------
+-- 19. TEAM_INVENTORY TABLE (PARTS, TOOLS & BATTERY FLEET TRACKING)
+-- Notes encrypted at rest (AAD: inv:<group_id>).
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS team_inventory (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT NOT NULL REFERENCES teams(id) ON DELETE RESTRICT,
+    item_name TEXT NOT NULL CHECK (length(trim(item_name)) BETWEEN 1 AND 120),
+    category TEXT NOT NULL DEFAULT 'PART' CHECK (
+        category IN ('PART', 'TOOL', 'BATTERY', 'ELECTRONICS', 'SAFETY', 'OTHER')
+    ),
+    sku TEXT NOT NULL DEFAULT '' CHECK (length(sku) <= 64),
+    location TEXT NOT NULL DEFAULT '' CHECK (length(location) <= 80),
+    quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 0 AND quantity <= 100000),
+    min_quantity INTEGER NOT NULL DEFAULT 0 CHECK (min_quantity >= 0 AND min_quantity <= 100000),
+    status TEXT NOT NULL DEFAULT 'AVAILABLE' CHECK (
+        status IN ('AVAILABLE', 'CHECKED_OUT', 'CHARGING', 'LOW_STOCK', 'MAINTENANCE')
+    ),
+    checked_out_by_user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
+    voltage_mv INTEGER DEFAULT NULL CHECK (voltage_mv IS NULL OR (voltage_mv >= 0 AND voltage_mv <= 50000)),
+    notes_ciphertext TEXT DEFAULT NULL CHECK (notes_ciphertext IS NULL OR notes_ciphertext GLOB 'v[0-9]*:*:*'),
+    updated_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
 
+CREATE INDEX IF NOT EXISTS idx_team_inventory_group_cat
+    ON team_inventory(group_id, category, item_name COLLATE NOCASE);
 
+-- ----------------------------------------------------------------------------
+-- 20. TEAM_AUDIT_LOGS TABLE (ENCRYPTED SECURITY & ADMIN AUDIT TRAIL)
+-- Summary encrypted at rest (AAD: audit:<group_id>).
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS team_audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT NOT NULL REFERENCES teams(id) ON DELETE RESTRICT,
+    actor_user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
+    action TEXT NOT NULL CHECK (length(action) BETWEEN 1 AND 64),
+    summary_ciphertext TEXT NOT NULL CHECK (summary_ciphertext GLOB 'v[0-9]*:*:*'),
+    encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_audit_group_created
+    ON team_audit_logs(group_id, id DESC);

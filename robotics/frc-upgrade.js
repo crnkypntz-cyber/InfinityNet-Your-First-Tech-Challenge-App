@@ -68,6 +68,9 @@
         notes: {
             items: [],
             queue: [],
+            pendingDeletes: [],
+            pendingPatches: [],
+            editingId: null,
             selectedTags: new Set(),
             scope: 'all',
             syncing: false,
@@ -76,7 +79,11 @@
         stats: {
             currentTeam: '254',
             currentYear: String(new Date().getUTCFullYear()),
-            currentPayload: null
+            defaultYearApplied: false,
+            currentPayload: null,
+            fetchSeq: 0,
+            abortController: null,
+            showAllMatches: false
         }
     };
 
@@ -103,13 +110,18 @@
         return 'default';
     }
 
+    const FRC_NOTES_OPS_PREFIX = 'infinitynet_frc_notes_ops_v1';
+    const FRC_STATS_CACHE_INDEX = 'infinitynet_frc_stats_lru_v1';
+    const MAX_STATS_CACHE_ENTRIES = 50;
+
     function cleanTeamNum(raw) {
-        return String(raw || '').replace(/[^\d]/g, '').slice(0, 5);
+        const digits = String(raw || '').replace(/[^\d]/g, '').replace(/^0+/, '').slice(0, 5);
+        return digits && Number(digits) > 0 ? digits : '';
     }
 
     function toast(msg, isError = false) {
         if (typeof showHubToast === 'function') {
-            showHubToast(msg, isError);
+            showHubToast(msg, isError ? 'error' : 'info');
         }
     }
 
@@ -118,6 +130,24 @@
             return getAuthHeaders(includeJson);
         }
         return includeJson ? { 'Content-Type': 'application/json' } : {};
+    }
+
+    async function apiFetch(url, options = {}) {
+        if (typeof window.infinityApiFetch === 'function') {
+            return window.infinityApiFetch(url, options);
+        }
+        const headers = Object.assign(authHeaders(Boolean(options.body)), options.headers || {});
+        const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
+        const ct = res.headers.get('content-type') || '';
+        const data = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
+        return { res, ok: res.ok, data };
+    }
+
+    function confirmModal(opts) {
+        if (typeof window.openHubConfirmModal === 'function') {
+            return window.openHubConfirmModal(opts);
+        }
+        return Promise.resolve(window.confirm(opts.message || 'Are you sure?'));
     }
 
     function readJsonStorage(key, fallback) {
@@ -204,10 +234,12 @@
     function loadKioskState(team) {
         const cleaned = cleanTeamNum(team) || getDefaultTeam();
         state.kiosk.team = cleaned;
-        try {
-            localStorage.setItem(KIOSK_LAST_TEAM_PREFIX + '_' + getGroupId(), cleaned);
-        } catch {
-            // ignore
+        if (getGroupId() !== 'default') {
+            try {
+                localStorage.setItem(KIOSK_LAST_TEAM_PREFIX + '_' + getGroupId(), cleaned);
+            } catch {
+                // ignore
+            }
         }
         const teamInput = document.getElementById('pit-kiosk-team-input');
         if (teamInput && teamInput.value !== cleaned) {
@@ -217,7 +249,7 @@
         state.kiosk.layout = normalizeKioskLayout(savedLayout);
 
         const savedChecklist = readJsonStorage(kioskChecklistKey(cleaned), null);
-        state.kiosk.checklist = Array.isArray(savedChecklist) && savedChecklist.length
+        state.kiosk.checklist = Array.isArray(savedChecklist)
             ? savedChecklist
             : DEFAULT_CHECKLIST.map((c) => ({ ...c }));
     }
@@ -289,7 +321,17 @@
 
         if (id === 'next-match') {
             const upcoming = Array.isArray(tba?.matches)
-                ? tba.matches.filter((m) => !m.played).slice().reverse()[0]
+                ? tba.matches
+                    .filter((m) => !m.played)
+                    .slice()
+                    .sort((a, b) => {
+                        const at = Number(a.time || 0);
+                        const bt = Number(b.time || 0);
+                        if (at > 0 && bt > 0) return at - bt;
+                        if (at > 0) return -1;
+                        if (bt > 0) return 1;
+                        return 0;
+                    })[0]
                 : null;
             if (upcoming) {
                 const timeStr = upcoming.time ? formatTimestamp(upcoming.time * 1000) : 'TBD';
@@ -440,10 +482,16 @@
         if (!visibleItems.length) {
             grid.innerHTML =
                 '<div class="col-span-full glass-well p-6 text-center font-mono-tech text-xs text-emerald-300/70">' +
-                    'All widgets are hidden. Click <strong>Edit Layout</strong> to turn widgets back on.' +
+                    (state.kiosk.editMode
+                        ? 'All widgets are hidden. Use the <strong>WIDGETS</strong> bar above to turn widgets back on.'
+                        : 'All widgets are hidden. Click <strong>Edit Layout</strong> to turn widgets back on.') +
                 '</div>';
             return;
         }
+
+        const prevCheckInput = document.getElementById('kiosk-new-check-input');
+        const hadCheckFocus = prevCheckInput && document.activeElement === prevCheckInput;
+        const prevCheckDraft = prevCheckInput ? prevCheckInput.value : '';
 
         grid.innerHTML = visibleItems.map((entry, idx) => {
             const def = defMap[entry.id] || { id: entry.id, label: entry.id, span: 'lg:col-span-6' };
@@ -470,6 +518,14 @@
                 '</div>'
             );
         }).join('');
+
+        if (prevCheckDraft || hadCheckFocus) {
+            const nextCheckInput = document.getElementById('kiosk-new-check-input');
+            if (nextCheckInput) {
+                if (prevCheckDraft) nextCheckInput.value = prevCheckDraft;
+                if (hadCheckFocus) nextCheckInput.focus();
+            }
+        }
     }
 
     function moveKioskWidget(widgetId, delta) {
@@ -619,9 +675,17 @@
             renderPitKiosk();
         });
 
-        // Vanilla HTML5 Drag-and-Drop
+        // Vanilla HTML5 Drag-and-Drop (restricted to .kiosk-drag-handle)
+        let pointerOnHandle = false;
+        grid.addEventListener('pointerdown', (e) => {
+            pointerOnHandle = Boolean(e.target.closest('.kiosk-drag-handle'));
+        });
         grid.addEventListener('dragstart', (e) => {
-            if (!state.kiosk.editMode) return;
+            if (!state.kiosk.editMode) { e.preventDefault(); return; }
+            if (!pointerOnHandle && !e.target.closest('.kiosk-drag-handle')) {
+                e.preventDefault();
+                return;
+            }
             const card = e.target.closest('[data-kiosk-widget-id]');
             if (!card) return;
             state.kiosk.draggingId = card.getAttribute('data-kiosk-widget-id');
@@ -684,22 +748,33 @@
         return `${FRC_NOTES_QUEUE_PREFIX}_${getGroupId()}`;
     }
 
+    function notesOpsKey() {
+        return `${FRC_NOTES_OPS_PREFIX}_${getGroupId()}`;
+    }
+
     function loadNotesFromStorage() {
         const cached = readJsonStorage(notesCacheKey(), []);
         const queued = readJsonStorage(notesQueueKey(), []);
+        const ops = readJsonStorage(notesOpsKey(), {});
         state.notes.items = Array.isArray(cached) ? cached : [];
         state.notes.queue = Array.isArray(queued) ? queued : [];
+        state.notes.pendingDeletes = Array.isArray(ops?.deletes) ? ops.deletes : [];
+        state.notes.pendingPatches = Array.isArray(ops?.patches) ? ops.patches : [];
         updateNotesQueueBadge();
     }
 
     function saveNotesToStorage() {
         writeJsonStorage(notesCacheKey(), state.notes.items);
         writeJsonStorage(notesQueueKey(), state.notes.queue);
+        writeJsonStorage(notesOpsKey(), {
+            deletes: state.notes.pendingDeletes,
+            patches: state.notes.pendingPatches
+        });
         updateNotesQueueBadge();
     }
 
     function updateNotesQueueBadge() {
-        const cnt = state.notes.queue.length;
+        const cnt = state.notes.queue.length + state.notes.pendingDeletes.length + state.notes.pendingPatches.length;
         const countEl = document.getElementById('frcnotes-queue-count');
         const syncBtn = document.getElementById('btn-frcnotes-sync');
         if (countEl) countEl.textContent = String(cnt);
@@ -790,17 +865,26 @@
                 '<article class="glass-well p-3 space-y-2">' +
                     '<div class="flex flex-wrap items-center justify-between gap-2">' +
                         '<div class="flex flex-wrap items-center gap-2 font-mono-tech text-xs">' +
-                            '<span class="neon-text font-extrabold">#' + esc(n.team_number) + '</span>' +
+                            '<button type="button" data-note-action="lookup-team" data-team="' + esc(n.team_number) + '" class="neon-text font-extrabold hover:underline" title="Open FRC Stats for #' + esc(n.team_number) + '">#' + esc(n.team_number) + '</button>' +
                             (n.match_number ? '<span class="px-2 py-0.5 rounded bg-white/10 text-white text-[10px]">' + esc(n.match_number) + '</span>' : '') +
                             (n.pinned ? '<span class="px-2 py-0.5 rounded border border-emerald-400/50 text-emerald-300 text-[10px]">PINNED</span>' : '') +
                             (n.queued ? '<span class="px-2 py-0.5 rounded border border-amber-400/50 text-amber-300 text-[10px]">OFFLINE QUEUED</span>' : '') +
                         '</div>' +
                         '<div class="flex items-center gap-1.5 font-mono-tech text-[10px]">' +
+                            '<button type="button" data-note-action="edit"' + idAttr + clientAttr + ' class="btn-glass px-2 py-0.5">Edit</button>' +
                             '<button type="button" data-note-action="pin"' + idAttr + clientAttr + ' class="btn-glass px-2 py-0.5">' + (n.pinned ? 'Unpin' : 'Pin') + '</button>' +
                             '<button type="button" data-note-action="delete"' + idAttr + clientAttr + ' class="btn-glass px-2 py-0.5 text-rose-300">Del</button>' +
                         '</div>' +
                     '</div>' +
-                    '<p class="text-xs sm:text-sm text-emerald-50 whitespace-pre-wrap break-words">' + esc(n.note) + '</p>' +
+                    (state.notes.editingId && String(state.notes.editingId) === String(n.id || n.client_id)
+                        ? '<div class="space-y-1.5">' +
+                              '<textarea data-note-edit-text="1" rows="3" maxlength="500" class="input-glass p-2 text-xs w-full">' + esc(n.note) + '</textarea>' +
+                              '<div class="flex justify-end gap-1.5">' +
+                                  '<button type="button" data-note-action="cancel-edit" class="btn-glass px-2.5 py-1 text-[10px]">Cancel</button>' +
+                                  '<button type="button" data-note-action="save-edit"' + idAttr + clientAttr + ' class="btn-neon px-2.5 py-1 text-[10px]">Save</button>' +
+                              '</div>' +
+                          '</div>'
+                        : '<p class="text-xs sm:text-sm text-emerald-50 whitespace-pre-wrap break-words">' + esc(n.note) + '</p>') +
                     (tagsHtml ? '<div class="flex flex-wrap gap-1">' + tagsHtml + '</div>' : '') +
                     '<div class="font-mono-tech text-[10px] text-emerald-300/55">' +
                         esc(n.author || 'local') + ' &bull; ' + esc(formatTimestamp(n.created_at)) +
@@ -816,22 +900,19 @@
             return;
         }
         try {
-            const res = await fetch('/api/frc-notes', {
-                headers: authHeaders(false),
-                credentials: 'same-origin'
-            });
-            if (!res.ok) {
+            const { ok, data } = await apiFetch('/api/frc-notes');
+            if (!ok) {
                 if (showFeedback) setNotesStatus('Offline or D1 unavailable — showing local cache.');
                 return;
             }
-            const data = await res.json();
             if (Array.isArray(data.notes)) {
-                state.notes.items = data.notes;
+                const pendingDelSet = new Set(state.notes.pendingDeletes.map(String));
+                state.notes.items = data.notes.filter((n) => !pendingDelSet.has(String(n.id)));
                 state.notes.loadedOnce = true;
                 saveNotesToStorage();
                 renderFrcNotesList();
                 renderPitKiosk();
-                if (showFeedback) setNotesStatus(`Synced ${data.notes.length} note(s) from D1.`);
+                if (showFeedback) setNotesStatus(`Synced ${state.notes.items.length} note(s) from D1.`);
             }
         } catch {
             if (showFeedback) setNotesStatus('Offline — showing locally cached notes.');
@@ -839,8 +920,9 @@
     }
 
     async function flushFrcNotesQueue(showFeedback = false) {
-        if (state.notes.syncing || !state.notes.queue.length) {
-            if (showFeedback && !state.notes.queue.length) {
+        const hasPending = state.notes.queue.length || state.notes.pendingPatches.length || state.notes.pendingDeletes.length;
+        if (state.notes.syncing || !hasPending) {
+            if (showFeedback && !hasPending) {
                 await fetchFrcNotesFromServer(true);
             }
             return;
@@ -855,49 +937,99 @@
         }
 
         state.notes.syncing = true;
-        const remaining = [];
         let syncedCount = 0;
+        let droppedCount = 0;
 
-        for (const item of state.notes.queue) {
-            try {
-                const res = await fetch('/api/frc-notes', {
-                    method: 'POST',
-                    headers: authHeaders(true),
-                    credentials: 'same-origin',
-                    body: JSON.stringify({
-                        client_id: item.client_id,
-                        team_number: item.team_number,
-                        match_number: item.match_number,
-                        tags: item.tags,
-                        note: item.note,
-                        pinned: item.pinned
-                    })
-                });
-                if (res.ok) {
-                    syncedCount++;
-                } else if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
-                    // Drop unrecoverable client validation error
-                } else {
-                    remaining.push(item);
+        try {
+            // Snapshot IDs so notes added mid-flush are NEVER wiped!
+            const snapshot = state.notes.queue.slice();
+            const removeClientIds = new Set();
+
+            for (const item of snapshot) {
+                try {
+                    const { res } = await apiFetch('/api/frc-notes', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            client_id: item.client_id,
+                            team_number: item.team_number,
+                            match_number: item.match_number,
+                            tags: item.tags,
+                            note: item.note,
+                            pinned: item.pinned
+                        })
+                    });
+                    if (res.ok) {
+                        syncedCount++;
+                        removeClientIds.add(item.client_id);
+                    } else if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
+                        droppedCount++;
+                        removeClientIds.add(item.client_id);
+                    }
+                } catch {
+                    // keep in queue for retry
                 }
-            } catch {
-                remaining.push(item);
             }
+            if (removeClientIds.size) {
+                state.notes.queue = state.notes.queue.filter((q) => !removeClientIds.has(q.client_id));
+            }
+
+            // Flush offline PATCH queue
+            const patchSnap = state.notes.pendingPatches.slice();
+            const donePatchIds = new Set();
+            for (const p of patchSnap) {
+                try {
+                    const { res } = await apiFetch('/api/frc-notes', {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(p.payload)
+                    });
+                    if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429)) {
+                        donePatchIds.add(p.opId);
+                    }
+                } catch { /* keep */ }
+            }
+            if (donePatchIds.size) {
+                state.notes.pendingPatches = state.notes.pendingPatches.filter((p) => !donePatchIds.has(p.opId));
+            }
+
+            // Flush offline DELETE queue
+            const delSnap = state.notes.pendingDeletes.slice();
+            const doneDels = new Set();
+            for (const delId of delSnap) {
+                try {
+                    const { res } = await apiFetch(`/api/frc-notes?id=${encodeURIComponent(delId)}`, { method: 'DELETE' });
+                    if (res.ok || res.status === 404 || res.status === 403) {
+                        doneDels.add(String(delId));
+                    }
+                } catch { /* keep */ }
+            }
+            if (doneDels.size) {
+                state.notes.pendingDeletes = state.notes.pendingDeletes.filter((id) => !doneDels.has(String(id)));
+            }
+
+            saveNotesToStorage();
+        } finally {
+            state.notes.syncing = false;
         }
 
-        state.notes.queue = remaining;
-        saveNotesToStorage();
-        state.notes.syncing = false;
-
+        if (droppedCount > 0) {
+            toast(`${droppedCount} queued note(s) rejected by validation`, true);
+        }
         if (syncedCount > 0) {
             setNotesStatus(`Synced ${syncedCount} queued note(s) to D1.`);
             toast(`Synced ${syncedCount} FRC note(s) to D1`);
             await fetchFrcNotesFromServer(false);
-        } else if (remaining.length > 0 && showFeedback) {
-            setNotesStatus(`${remaining.length} note(s) still queued — will retry when online.`);
+        } else if (state.notes.queue.length > 0 && showFeedback) {
+            setNotesStatus(`${state.notes.queue.length} note(s) still queued — will retry when online.`);
         }
         renderFrcNotesList();
         renderPitKiosk();
+
+        // Re-run if another note arrived while flushing
+        if (state.notes.queue.length > 0 && navigator.onLine && syncedCount > 0) {
+            flushFrcNotesQueue(false);
+        }
     }
 
     async function handleFrcNoteSubmit(e) {
@@ -978,19 +1110,64 @@
         renderPitKiosk();
 
         try {
-            const res = await fetch('/api/frc-notes', {
+            const { ok } = await apiFetch('/api/frc-notes', {
                 method: 'PATCH',
-                headers: authHeaders(true),
-                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ id: Number(noteId), pinned: nextPinned })
             });
-            if (!res.ok) throw new Error('Patch failed');
+            if (!ok) throw new Error('Patch failed');
         } catch {
-            toast('Pin updated locally (offline)', true);
+            state.notes.pendingPatches.push({ opId: makeClientId(), payload: { id: Number(noteId), pinned: nextPinned } });
+            saveNotesToStorage();
+            toast('Pin queued offline — will sync when online', true);
+        }
+    }
+
+    async function saveEditedNote(noteId, clientId, newText) {
+        const cleaned = String(newText || '').trim().slice(0, 500);
+        if (!cleaned) {
+            toast('Note text cannot be empty', true);
+            return;
+        }
+        state.notes.editingId = null;
+        if (clientId && !noteId) {
+            const qItem = state.notes.queue.find((q) => q.client_id === clientId);
+            if (qItem) qItem.note = cleaned;
+            saveNotesToStorage();
+            renderFrcNotesList();
+            renderPitKiosk();
+            return;
+        }
+        const idNum = Number(noteId);
+        const item = state.notes.items.find((n) => Number(n.id) === idNum);
+        if (item) item.note = cleaned;
+        saveNotesToStorage();
+        renderFrcNotesList();
+        renderPitKiosk();
+
+        try {
+            const { ok } = await apiFetch('/api/frc-notes', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: idNum, note: cleaned })
+            });
+            if (!ok) throw new Error('Patch failed');
+            toast('Updated FRC note');
+        } catch {
+            state.notes.pendingPatches.push({ opId: makeClientId(), payload: { id: idNum, note: cleaned } });
+            saveNotesToStorage();
+            toast('Edit queued offline — will sync when online', true);
         }
     }
 
     async function deleteNote(noteId, clientId) {
+        const okConfirm = await confirmModal({
+            title: 'Delete FRC Note',
+            message: 'Remove this FRC scouting note?',
+            confirmLabel: 'Delete',
+            danger: true
+        });
+        if (!okConfirm) return;
         if (clientId && !noteId) {
             state.notes.queue = state.notes.queue.filter((q) => q.client_id !== clientId);
             saveNotesToStorage();
@@ -1007,16 +1184,19 @@
         renderPitKiosk();
 
         try {
-            const res = await fetch(`/api/frc-notes?id=${encodeURIComponent(idNum)}`, {
-                method: 'DELETE',
-                headers: authHeaders(false),
-                credentials: 'same-origin'
-            });
-            if (res.ok) {
+            const { res, ok, data } = await apiFetch(`/api/frc-notes?id=${encodeURIComponent(idNum)}`, { method: 'DELETE' });
+            if (ok) {
                 toast('Deleted FRC note');
+            } else if (res.status === 403) {
+                toast(data?.error || 'Not permitted to delete that note', true);
+                fetchFrcNotesFromServer(false);
+            } else {
+                throw new Error('Retry later');
             }
         } catch {
-            toast('Removed from local view (offline)', true);
+            if (!state.notes.pendingDeletes.includes(idNum)) state.notes.pendingDeletes.push(idNum);
+            saveNotesToStorage();
+            toast('Delete queued offline', true);
         }
     }
 
@@ -1032,7 +1212,17 @@
         const filterTagEl = document.getElementById('frcnotes-filter-tag');
         const listEl = document.getElementById('frcnotes-list');
 
-        if (form) form.addEventListener('submit', handleFrcNoteSubmit);
+        if (form) {
+            form.addEventListener('submit', handleFrcNoteSubmit);
+            if (textEl) {
+                textEl.addEventListener('keydown', (e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        form.requestSubmit();
+                    }
+                });
+            }
+        }
 
         if (pills) {
             pills.addEventListener('click', (e) => {
@@ -1087,6 +1277,21 @@
                 const clientId = btn.getAttribute('data-note-client-id') || '';
                 if (action === 'pin') togglePinNote(noteId, clientId);
                 else if (action === 'delete') deleteNote(noteId, clientId);
+                else if (action === 'edit') { state.notes.editingId = noteId || clientId; renderFrcNotesList(); }
+                else if (action === 'cancel-edit') { state.notes.editingId = null; renderFrcNotesList(); }
+                else if (action === 'save-edit') {
+                    const card = btn.closest('article');
+                    const ta = card?.querySelector('[data-note-edit-text]');
+                    saveEditedNote(noteId, clientId, ta?.value || '');
+                } else if (action === 'lookup-team') {
+                    const tm = cleanTeamNum(btn.getAttribute('data-team'));
+                    if (tm) {
+                        const input = document.getElementById('frcstats-team-input');
+                        if (input) input.value = tm;
+                        if (typeof switchHubTab === 'function') switchHubTab('frcstats');
+                        lookupFrcStats(tm, null, false);
+                    }
+                }
             });
         }
     }
@@ -1098,9 +1303,41 @@
         return `${FRC_STATS_CACHE_PREFIX}_${team}_${year}`;
     }
 
+    function writeStatsCache(key, entry) {
+        writeJsonStorage(key, entry);
+        let lru = readJsonStorage(FRC_STATS_CACHE_INDEX, []);
+        if (!Array.isArray(lru)) lru = [];
+        lru = [key, ...lru.filter((k) => k !== key)];
+        while (lru.length > MAX_STATS_CACHE_ENTRIES) {
+            const drop = lru.pop();
+            try { localStorage.removeItem(drop); } catch { /* ignore */ }
+        }
+        writeJsonStorage(FRC_STATS_CACHE_INDEX, lru);
+    }
+
+    function clearAllStatsCache(silent = false) {
+        const lru = readJsonStorage(FRC_STATS_CACHE_INDEX, []);
+        const keysToRemove = new Set(Array.isArray(lru) ? lru : []);
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && k.startsWith(FRC_STATS_CACHE_PREFIX + '_')) keysToRemove.add(k);
+            }
+            keysToRemove.forEach((k) => localStorage.removeItem(k));
+            localStorage.removeItem(FRC_STATS_CACHE_INDEX);
+        } catch { /* ignore */ }
+        state.stats.currentPayload = null;
+        if (!silent) toast('Cleared cached FRC stats');
+    }
+
     function updateStatsCacheBadge(text, isCached = false) {
         const badge = document.getElementById('frcstats-cache-badge');
         if (!badge) return;
+        if (!text) {
+            badge.classList.add('hidden');
+            badge.textContent = '';
+            return;
+        }
         badge.textContent = text;
         badge.classList.remove('hidden');
         badge.classList.toggle('text-amber-300', isCached);
@@ -1142,8 +1379,10 @@
                 esc(tba.message || 'No TBA events recorded for this team and season yet.') +
               '</div>';
 
-        const matchesHtml = Array.isArray(tba.matches) && tba.matches.length
-            ? '<div class="space-y-1.5 max-h-[340px] overflow-y-auto scroll-glass pr-1">' + tba.matches.slice(0, 20).map((m) => {
+        const allMatches = Array.isArray(tba.matches) ? tba.matches : [];
+        const visibleMatches = state.stats.showAllMatches ? allMatches : allMatches.slice(0, 20);
+        const matchesHtml = allMatches.length
+            ? '<div class="space-y-1.5 max-h-[340px] overflow-y-auto scroll-glass pr-1">' + visibleMatches.map((m) => {
                 const badgeClass = m.outcome === 'win'
                     ? 'text-emerald-300 border-emerald-400/50'
                     : m.outcome === 'loss'
@@ -1165,7 +1404,12 @@
                         '</div>' +
                     '</div>'
                 );
-            }).join('') + '</div>'
+            }).join('') + '</div>' +
+              (allMatches.length > 20
+                  ? '<button type="button" data-stats-action="toggle-all-matches" class="btn-glass w-full py-1.5 text-[11px] font-mono-tech mt-2">' +
+                        (state.stats.showAllMatches ? 'Show fewer matches' : 'Show all (' + allMatches.length + ') matches') +
+                    '</button>'
+                  : '')
             : '<div class="glass-well p-4 font-mono-tech text-xs text-emerald-300/70 space-y-2">' +
                 '<div>' + (tba.configured ? 'No TBA match data found for this season.' : 'No team TBA API key set yet. Save your key or simple JSON config in Settings (no Cloudflare secrets file needed).') + '</div>' +
                 (!tba.configured ? '<button type="button" data-stats-action="open-settings" class="btn-glass px-3 py-1.5 text-[11px]">Configure TBA Key in Settings &rarr;</button>' : '') +
@@ -1196,7 +1440,7 @@
                     '<div class="glass-well p-3"><div class="text-[10px] text-emerald-300/70">AUTO EPA</div><div class="text-xl font-extrabold text-white">' + esc(season.epaAuto ?? '—') + '</div></div>' +
                     '<div class="glass-well p-3"><div class="text-[10px] text-emerald-300/70">TELEOP EPA</div><div class="text-xl font-extrabold text-white">' + esc(season.epaTeleop ?? '—') + '</div></div>' +
                     '<div class="glass-well p-3"><div class="text-[10px] text-emerald-300/70">ENDGAME EPA</div><div class="text-xl font-extrabold text-white">' + esc(season.epaEndgame ?? '—') + '</div></div>' +
-                    '<div class="glass-well p-3"><div class="text-[10px] text-emerald-300/70">SEASON W-L-T</div><div class="text-lg font-extrabold text-white">' + esc(`${rec.wins}-${rec.losses}-${rec.ties}`) + '</div></div>' +
+                    '<div class="glass-well p-3"><div class="text-[10px] text-emerald-300/70">SEASON W-L-T</div><div class="text-lg font-extrabold text-white">' + (sb.ok ? esc(`${rec.wins}-${rec.losses}-${rec.ties}`) : '—') + '</div></div>' +
                     '<div class="glass-well p-3"><div class="text-[10px] text-emerald-300/70">WIN RATE</div><div class="text-lg font-extrabold text-cyan-300">' + (rec.winrate != null ? esc(rec.winrate) + '%' : '—') + '</div></div>' +
                 '</div>' +
 
@@ -1237,60 +1481,79 @@
 
         const key = statsCacheKey(team, year);
         const cached = readJsonStorage(key, null);
+        state.stats.showAllMatches = false;
 
         if (cached?.data && !forceRefresh) {
+            state.stats.currentPayload = { data: cached.data, fetchedAt: cached.fetchedAt, fromCache: true };
             renderFrcStats(cached.data, cached.fetchedAt, true);
-            // If cached within last 5 minutes and online, don't block UI
             const ageMs = Date.now() - new Date(cached.fetchedAt || 0).getTime();
             if (ageMs < 5 * 60 * 1000 || !navigator.onLine) {
                 return;
             }
-        } else if (container) {
-            container.innerHTML =
-                '<div class="liquid-glass p-6 text-center font-mono-tech text-xs text-emerald-300/80">' +
-                    'Querying Statbotics &amp; TBA for FRC Team #' + esc(team) + ' (' + esc(year) + ')...' +
-                '</div>';
+        } else {
+            updateStatsCacheBadge('', false);
+            if (container) {
+                container.innerHTML =
+                    '<div class="liquid-glass p-6 text-center font-mono-tech text-xs text-emerald-300/80">' +
+                        'Querying Statbotics &amp; TBA for FRC Team #' + esc(team) + ' (' + esc(year) + ')...' +
+                    '</div>';
+            }
         }
+
+        if (state.stats.abortController) {
+            try { state.stats.abortController.abort(); } catch { /* ignore */ }
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        state.stats.abortController = controller;
+        const seq = ++state.stats.fetchSeq;
 
         if (btn) btn.disabled = true;
         try {
-            const res = await fetch(`/api/frcstats?team=${encodeURIComponent(team)}&year=${encodeURIComponent(year)}`, {
-                headers: authHeaders(false),
-                credentials: 'same-origin'
-            });
-            const data = await res.json();
-            if (!res.ok) {
+            const { ok, data } = await apiFetch(
+                `/api/frcstats?team=${encodeURIComponent(team)}&year=${encodeURIComponent(year)}`,
+                { signal: controller?.signal }
+            );
+            if (seq !== state.stats.fetchSeq) return;
+            if (!ok) {
                 if (cached?.data) {
                     renderFrcStats(cached.data, cached.fetchedAt, true);
                     toast(data.error || 'Showing cached stats', true);
-                } else if (container) {
-                    container.innerHTML =
-                        '<div class="liquid-glass p-6 text-center font-mono-tech text-xs text-rose-300">' +
-                            esc(data.error || 'FRC stats lookup failed.') +
-                        '</div>';
+                } else {
+                    updateStatsCacheBadge('', false);
+                    if (container) {
+                        container.innerHTML =
+                            '<div class="liquid-glass p-6 text-center font-mono-tech text-xs text-rose-300">' +
+                                esc(data.error || 'FRC stats lookup failed.') +
+                            '</div>';
+                    }
                 }
                 return;
             }
 
             const fetchedAt = data.fetchedAt || new Date().toISOString();
-            writeJsonStorage(key, { data, fetchedAt, team, year });
-            state.stats.currentPayload = data;
+            writeStatsCache(key, { data, fetchedAt, team, year });
+            state.stats.currentPayload = { data, fetchedAt, fromCache: false };
             renderFrcStats(data, fetchedAt, false);
             if (state.kiosk.team === team) {
                 renderPitKiosk();
             }
-        } catch {
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            if (seq !== state.stats.fetchSeq) return;
             if (cached?.data) {
                 renderFrcStats(cached.data, cached.fetchedAt, true);
                 toast('Offline — displaying cached FRC stats', true);
-            } else if (container) {
-                container.innerHTML =
-                    '<div class="liquid-glass p-6 text-center font-mono-tech text-xs text-rose-300">' +
-                        'Network error while querying /api/frcstats.' +
-                    '</div>';
+            } else {
+                updateStatsCacheBadge('', false);
+                if (container) {
+                    container.innerHTML =
+                        '<div class="liquid-glass p-6 text-center font-mono-tech text-xs text-rose-300">' +
+                            'Network error while querying /api/frcstats.' +
+                        '</div>';
+                }
             }
         } finally {
-            if (btn) btn.disabled = false;
+            if (btn && seq === state.stats.fetchSeq) btn.disabled = false;
         }
     }
 
@@ -1305,8 +1568,12 @@
                 lookupFrcStats(null, null, false);
             });
         }
+        const clearCacheBtn = document.getElementById('btn-clear-frcstats-cache');
         if (refreshBtn) {
             refreshBtn.addEventListener('click', () => lookupFrcStats(null, null, true));
+        }
+        if (clearCacheBtn) {
+            clearCacheBtn.addEventListener('click', () => clearAllStatsCache(false));
         }
         if (resultsEl) {
             resultsEl.addEventListener('click', (e) => {
@@ -1324,6 +1591,11 @@
                     if (typeof switchHubTab === 'function') switchHubTab('frcnotes');
                 } else if (action === 'open-settings') {
                     if (typeof switchHubTab === 'function') switchHubTab('settings');
+                } else if (action === 'toggle-all-matches') {
+                    state.stats.showAllMatches = !state.stats.showAllMatches;
+                    if (state.stats.currentPayload?.data) {
+                        renderFrcStats(state.stats.currentPayload.data, state.stats.currentPayload.fetchedAt, state.stats.currentPayload.fromCache);
+                    }
                 }
             });
         }
@@ -1361,6 +1633,19 @@
         }
         if (yearInput && data?.default_year) {
             yearInput.value = String(data.default_year);
+            const statsYr = document.getElementById('frcstats-year-select');
+            if (statsYr && !state.stats.defaultYearApplied) {
+                const targetYr = String(data.default_year);
+                if (!Array.from(statsYr.options).some((o) => o.value === targetYr)) {
+                    const opt = document.createElement('option');
+                    opt.value = targetYr;
+                    opt.textContent = targetYr;
+                    statsYr.insertBefore(opt, statsYr.firstChild);
+                }
+                statsYr.value = targetYr;
+                state.stats.currentYear = targetYr;
+                state.stats.defaultYearApplied = true;
+            }
         }
         if (delBtn) {
             const canDelete = data?.key_source === 'team' && data?.is_admin !== false;
@@ -1417,26 +1702,21 @@
             json_config: String(jsonInput?.value || '').trim()
         };
 
-        if (!payload.tba_api_key && !payload.json_config) {
-            setTbaConfigStatus('Enter a TBA API key or paste a simple JSON config.', true);
-            return;
-        }
-
         try {
-            const res = await fetch('/api/frc-config', {
+            const { ok, data } = await apiFetch('/api/frc-config', {
                 method: 'POST',
-                headers: authHeaders(true),
-                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
-            const data = await res.json();
-            if (!res.ok) {
+            if (!ok) {
                 setTbaConfigStatus(data.error || 'Failed to save TBA config.', true);
                 toast(data.error || 'Failed to save TBA config', true);
                 return;
             }
             if (keyInput) keyInput.value = '';
             if (jsonInput) jsonInput.value = '';
+            state.stats.defaultYearApplied = false;
+            clearAllStatsCache(true);
             renderTeamTbaConfigState(data);
             setTbaConfigStatus('Encrypted & saved to your team D1 config!');
             toast('Team TBA API config saved');
@@ -1447,16 +1727,12 @@
 
     async function deleteTeamTbaConfig() {
         try {
-            const res = await fetch('/api/frc-config', {
-                method: 'DELETE',
-                headers: authHeaders(false),
-                credentials: 'same-origin'
-            });
-            const data = await res.json();
-            if (!res.ok) {
+            const { ok, data } = await apiFetch('/api/frc-config', { method: 'DELETE' });
+            if (!ok) {
                 setTbaConfigStatus(data.error || 'Failed to remove TBA config.', true);
                 return;
             }
+            clearAllStatsCache(true);
             renderTeamTbaConfigState(data);
             setTbaConfigStatus('Team TBA API key removed.');
             toast('Team TBA API key removed');
@@ -1509,6 +1785,7 @@
             const yr = document.getElementById('frcstats-year-select')?.value || state.stats.currentYear;
             const cached = readJsonStorage(statsCacheKey(team, yr), null);
             if (cached?.data && !state.stats.currentPayload) {
+                state.stats.currentPayload = { data: cached.data, fetchedAt: cached.fetchedAt, fromCache: true };
                 renderFrcStats(cached.data, cached.fetchedAt, true);
             }
         } else if (tab === 'settings') {
@@ -1526,7 +1803,51 @@
         }
     }
 
+    function ensureDynamicFrcYears() {
+        const sel = document.getElementById('frcstats-year-select');
+        if (!sel) return;
+        const maxYr = Math.max(2027, new Date().getUTCFullYear() + 1);
+        for (let y = maxYr; y >= 2022; y--) {
+            const val = String(y);
+            if (!Array.from(sel.options).some((o) => o.value === val)) {
+                const opt = document.createElement('option');
+                opt.value = val;
+                opt.textContent = val;
+                sel.insertBefore(opt, sel.firstChild);
+            }
+        }
+    }
+
+    function onAuthChange(user) {
+        state.notes.loadedOnce = false;
+        state.notes.editingId = null;
+        state.notes.items = [];
+        state.notes.queue = [];
+        state.notes.pendingDeletes = [];
+        state.notes.pendingPatches = [];
+        state.stats.currentPayload = null;
+        state.stats.defaultYearApplied = false;
+        updateStatsCacheBadge('', false);
+        if (!user) {
+            state.kiosk.team = '';
+            const results = document.getElementById('frcstats-results-container');
+            if (results) {
+                results.innerHTML = '<div class="liquid-glass p-6 text-center font-mono-tech text-xs text-emerald-300/65">Enter an FRC team number above and click <strong class="text-emerald-300">Lookup FRC Team</strong> to view Statbotics EPA/W-L-T and TBA ranks/matches.</div>';
+            }
+            const notesList = document.getElementById('frcnotes-list');
+            if (notesList) notesList.innerHTML = '';
+            return;
+        }
+        loadKioskState(getDefaultTeam());
+        loadNotesFromStorage();
+        renderNotesTagControls();
+        renderFrcNotesList();
+        renderPitKiosk();
+        loadTeamTbaConfig();
+    }
+
     function init() {
+        ensureDynamicFrcYears();
         bindNavButtons();
         bindPitKioskEvents();
         bindFrcNotesEvents();
@@ -1547,6 +1868,7 @@
     window.frcUpgrade = {
         onTabSwitch,
         onRefresh,
+        onAuthChange,
         renderPitKiosk,
         lookupFrcStats,
         flushFrcNotesQueue,

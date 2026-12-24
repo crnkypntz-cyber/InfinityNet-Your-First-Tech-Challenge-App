@@ -2,33 +2,37 @@
 // CLOUDFLARE PAGES FUNCTION: /api/agent
 // File: functions/api/agent.js
 // Auto-routing Groq AI agent with:
-//   - 8 read tools scoped strictly to session.group_id
-//   - 7 internal write actions (requisitions, notebooks, portfolios, teamcode
-//     create/update, calendar events, HTML widgets)
+//   - 10 read tools scoped strictly to session.group_id
+//   - 8 internal write actions (requisitions, notebooks, portfolios, teamcode
+//     create/update, calendar events, HTML widgets, tasks)
 //   - Mandatory human-in-the-loop REVIEW step before any DB write!
 //   - All prompts, staged plans, and results encrypted with AES-256-GCM.
 // ============================================================================
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+import {
+    json,
+    methodNotAllowed,
+    readJson,
+    mapDbError,
+    cleanString,
+    isValidIsoDate,
+    cleanTime24,
+    todayIsoUtc,
+    decodeNotebookBody,
+    DEFAULT_GROQ_MODEL,
+    ALLOWED_GROQ_MODELS,
+    normalizeGroqModel,
+    checkRuntimeConfig,
+    getAesKeys,
+    encryptField,
+    tryDecryptField,
+    resolveUsername,
+    ensureModuleTables,
+    requireAuth
+} from '../_lib/shared.js';
 
 const GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
-const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
-const ALLOWED_MODELS = new Set([
-    'openai/gpt-oss-120b',
-    'openai/gpt-oss-20b',
-    'qwen/qwen3.6-27b'
-]);
-const DEPRECATED_MODEL_MAP = {
-    'llama-3.3-70b-versatile': 'openai/gpt-oss-120b',
-    'llama-3.1-8b-instant': 'openai/gpt-oss-20b',
-    'mixtral-8x7b-32768': 'qwen/qwen3.6-27b'
-};
-function normalizeGroqModel(raw) {
-    const m = String(raw || '').trim();
-    if (DEPRECATED_MODEL_MAP[m]) return DEPRECATED_MODEL_MAP[m];
-    return ALLOWED_MODELS.has(m) ? m : DEFAULT_GROQ_MODEL;
-}
+const MAX_AGENT_JSON_BYTES = 5_242_880; // 5 MB (supports large code/widget proposals)
 
 const ALLOWED_TASK_TYPES = new Set([
     'auto',
@@ -47,28 +51,28 @@ const ACTION_TARGET_TAB = {
     create_teamcode: 'teamcode',
     update_teamcode: 'teamcode',
     create_calendar_event: 'calendar',
-    create_widget: 'widgets'
+    create_widget: 'widgets',
+    create_task: 'tasks'
 };
 
-const AES_IV_BYTES = 12;
-const AES_GCM_TAG_BYTES = 16;
-const ENVELOPE_REGEX = /^v\d+:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/;
 const PENDING_PREFIX = '__PENDING_REVIEW__:';
 
 const AUTO_SYSTEM_PROMPT =
-    'You are Infinity Net AI, an intelligent FTC robotics team copilot. ' +
-    'You have READ tools to inspect TeamCode, Notebooks, Portfolios, Requisitions, Calendar Events, HTML Widgets, Scouting Logs, and FTCScout. Use read tools whenever you need context from the team workspace before answering or creating something. ' +
+    'You are Infinity Net AI, an intelligent robotics team copilot. ' +
+    'You have READ tools to inspect TeamCode, Notebooks, Portfolios, Requisitions, Calendar Events, HTML Widgets, Tasks, Inventory, Scouting Logs, and FTCScout. Use read tools whenever you need context from the team workspace before answering or creating something. ' +
     'When the user asks you to CREATE, DRAFT, ADD, LOG, SCHEDULE, UPDATE, or EDIT something inside an Infinity Net app, respond with ONLY valid JSON (no markdown fences) matching one of these exact schemas so the user can review it before saving:\n' +
     '1. {"action":"create_requisition","summary":"...","payload":{"item_name":"...","vendor":"...","subsystem":"GENERAL","quantity":1,"unit_price_cents":0,"notes":"..."}}\n' +
     '2. {"action":"create_notebook","summary":"...","payload":{"title":"...","category":"GENERAL","entry_date":"YYYY-MM-DD","body":"..."}}\n' +
-    '3. {"action":"create_portfolio","summary":"...","payload":{"title":"...","slides":[{"title":"...","body":"...","notes":"..."}]}}\n' +
+    '3. {"action":"create_portfolio","summary":"...","payload":{"title":"...","slides":[{"title":"...","subtitle":"...","body":"...","speakerNotes":"..."}]}}\n' +
     '4. {"action":"create_teamcode","summary":"...","payload":{"filename":"Example.java","language":"java","content":"...","commit_note":"..."}}\n' +
     '5. {"action":"update_teamcode","summary":"...","payload":{"filename":"Existing.java","language":"java","content":"...","commit_note":"..."}}\n' +
     '6. {"action":"create_calendar_event","summary":"...","payload":{"title":"...","event_date":"YYYY-MM-DD","start_time":"16:00","end_time":"18:00","category":"BUILD","location":"...","notes":"..."}}\n' +
     '7. {"action":"create_widget","summary":"...","payload":{"title":"...","description":"...","category":"TOOL","accent":"#10b981","html":"<!DOCTYPE html>..."}}\n' +
-    'Valid subsystems: GENERAL, DRIVETRAIN, INTAKE, OUTTAKE, AUTO, ELECTRICAL, TOOLS, OUTREACH. ' +
+    '8. {"action":"create_task","summary":"...","payload":{"title":"...","description":"...","subsystem":"GENERAL","priority":"MEDIUM","due_date":"YYYY-MM-DD"}}\n' +
+    'Valid subsystems: GENERAL, DRIVETRAIN, INTAKE, OUTTAKE, AUTO, CAD, CODE, ELECTRICAL, TOOLS, STRATEGY, OUTREACH. ' +
     'Valid notebook categories: GENERAL, BUILD, CAD, CODE, OUTREACH, STRATEGY, TESTING. ' +
     'Valid calendar categories: BUILD, COMPETITION, OUTREACH, DEADLINE, MEETING, OTHER. ' +
+    'Valid task priorities: LOW, MEDIUM, HIGH, URGENT. ' +
     'Valid languages: java, python, js, ts, html, css, json, cpp, md, text. ' +
     'If the user is only asking a question, summary, lookup, or audit (NOT asking to create/change a record), reply in clear, concise plain text instead of JSON.';
 
@@ -76,13 +80,13 @@ const TASK_SYSTEM_PROMPTS = {
     auto: AUTO_SYSTEM_PROMPT,
     manage_action: AUTO_SYSTEM_PROMPT,
     notebook_summary:
-        'You are an FTC robotics engineering notebook assistant. Turn the team notes into concise, judge-ready bullet points covering Goal, Iteration, Test Metrics, and Next Steps.',
+        'You are an FTC/FRC robotics engineering notebook assistant. Turn the team notes into concise, judge-ready bullet points covering Goal, Iteration, Test Metrics, and Next Steps.',
     portfolio_outline:
-        'You are an FTC Engineering Portfolio coach. Produce a structured 5-slide outline with Slide Title, Key Bullets, and Speaker Note cues tailored to FIRST Tech Challenge judging criteria.',
+        'You are an Engineering Portfolio coach. Produce a structured 5-slide outline with Slide Title, Key Bullets, and Speaker Note cues tailored to FIRST judging criteria.',
     scouting_brief:
-        'You are an FTC alliance strategy analyst. Summarize match observations into strengths, reliability notes, and alliance pairing recommendations.',
+        'You are a robotics alliance strategy analyst. Summarize match observations into strengths, reliability notes, and alliance pairing recommendations.',
     requisition_audit:
-        'You are an FTC team treasurer assistant. Review the part request details and highlight cost drivers, missing vendor/SKU info, and priority ordering.',
+        'You are a robotics team treasurer assistant. Review the part request details and highlight cost drivers, missing vendor/SKU info, and priority ordering.',
     custom: AUTO_SYSTEM_PROMPT
 };
 
@@ -153,6 +157,32 @@ const READ_TOOLS = [
     {
         type: 'function',
         function: {
+            name: 'list_tasks',
+            description: 'List open and recent encrypted team Kanban tasks.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    status: { type: 'string', description: 'Optional status filter: TODO, IN_PROGRESS, REVIEW, DONE.' }
+                }
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'list_inventory',
+            description: 'List team parts, tools, and battery fleet inventory items.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    category: { type: 'string', description: 'Optional category: PART, TOOL, BATTERY, ELECTRONICS, SAFETY, OTHER.' }
+                }
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
             name: 'get_scouting_logs',
             description: 'Read recent FTC match scouting logs and point totals for this team.',
             parameters: {
@@ -179,163 +209,29 @@ const READ_TOOLS = [
     }
 ];
 
-function json(body, init = {}) {
-    const headers = new Headers(init.headers || {});
-    if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json; charset=utf-8');
-    if (!headers.has('Cache-Control')) headers.set('Cache-Control', 'no-store');
-    return new Response(JSON.stringify(body), { ...init, headers });
-}
-
-function cleanString(value, maxLen = 500) {
-    if (typeof value !== 'string') return '';
-    return value.replace(/\r\n/g, '\n').trim().slice(0, maxLen);
-}
-
-function bytesToBase64(bytes) {
-    let binary = '';
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-    }
-    return btoa(binary);
-}
-
-function base64ToBytes(b64) {
-    const binary = atob(b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes;
-}
-
-async function sha256Hex(text) {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
-    let hex = '';
-    for (const b of digest) hex += b.toString(16).padStart(2, '0');
-    return hex;
-}
-
-async function importAesKey(base64Secret) {
-    const raw = base64ToBytes(String(base64Secret || '').trim());
-    if (raw.byteLength !== 32) throw new Error('DATA_ENCRYPTION_KEY must decode to 32 bytes');
-    return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-}
-
-async function getAesKeys(env) {
-    const keysByVersion = {};
-    if (env.DATA_ENCRYPTION_KEY) keysByVersion[1] = await importAesKey(env.DATA_ENCRYPTION_KEY);
-    for (let v = 2; v <= 10; v++) {
-        if (env[`DATA_ENCRYPTION_KEY_V${v}`]) keysByVersion[v] = await importAesKey(env[`DATA_ENCRYPTION_KEY_V${v}`]);
-    }
-    const activeVersion = Number(env.ACTIVE_KEY_VERSION || '1');
-    if (!Number.isInteger(activeVersion) || !keysByVersion[activeVersion]) {
-        throw new Error(`Missing DATA_ENCRYPTION_KEY for active version ${activeVersion}`);
-    }
-    return { activeVersion, activeAesKey: keysByVersion[activeVersion], keysByVersion };
-}
-
 function agentAad(groupId, userId) {
     return `ag:${groupId}:${userId}`;
-}
-
-function isEncryptedEnvelope(value) {
-    if (typeof value !== 'string' || !ENVELOPE_REGEX.test(value)) return false;
-    const parts = value.split(':');
-    try {
-        return base64ToBytes(parts[1]).byteLength === AES_IV_BYTES &&
-               base64ToBytes(parts[2]).byteLength >= AES_GCM_TAG_BYTES;
-    } catch { return false; }
-}
-
-async function encryptField(plaintext, aesKey, { keyVersion = 1, aad = '' } = {}) {
-    const iv = crypto.getRandomValues(new Uint8Array(AES_IV_BYTES));
-    const params = { name: 'AES-GCM', iv };
-    if (aad) params.additionalData = encoder.encode(aad);
-    const ct = await crypto.subtle.encrypt(params, aesKey, encoder.encode(plaintext));
-    return `v${keyVersion}:${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(ct))}`;
-}
-
-async function tryDecryptField(stored, keysByVersion, aad, fallback = '') {
-    if (!stored || !isEncryptedEnvelope(stored)) return fallback;
-    const parts = stored.split(':');
-    const aesKey = keysByVersion[Number(parts[0].slice(1))];
-    if (!aesKey) return fallback;
-    try {
-        const params = { name: 'AES-GCM', iv: base64ToBytes(parts[1]) };
-        if (aad) params.additionalData = encoder.encode(aad);
-        return decoder.decode(await crypto.subtle.decrypt(params, aesKey, base64ToBytes(parts[2])));
-    } catch {
-        return fallback;
-    }
-}
-
-async function resolveUsername(groupId, rawUsername, usernameCt, keysByVersion) {
-    if (usernameCt && isEncryptedEnvelope(usernameCt)) {
-        return tryDecryptField(usernameCt, keysByVersion, `user:${groupId}:username`, String(rawUsername || 'operator'));
-    }
-    return String(rawUsername || '');
-}
-
-async function readJson(request) {
-    const text = await request.text().catch(() => '');
-    if (!text.trim()) return { ok: false, error: 'Empty request body.' };
-    try {
-        const data = JSON.parse(text);
-        return data && typeof data === 'object' && !Array.isArray(data)
-            ? { ok: true, data }
-            : { ok: false, error: 'Expected a JSON object.' };
-    } catch {
-        return { ok: false, error: 'Invalid JSON payload.' };
-    }
-}
-
-function readSessionHeader(request) {
-    const direct = request.headers.get('X-Session-Token');
-    if (direct && direct.trim()) return direct.trim();
-    const auth = request.headers.get('Authorization') || '';
-    if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
-    return null;
-}
-
-async function requireAuth(request, env) {
-    const token = readSessionHeader(request);
-    if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
-        return { response: json({ error: 'Authentication required.' }, { status: 401 }) };
-    }
-    const tokenHash = await sha256Hex(token);
-    const user = await env.DB.prepare(
-        `SELECT u.id, u.group_id, u.username, u.username_ciphertext, u.role
-         FROM sessions s
-         JOIN users u ON u.id = s.user_id AND u.group_id = s.group_id
-         WHERE s.token_hash = ? AND s.revoked_at IS NULL
-           AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
-    ).bind(tokenHash).first();
-    if (!user) return { response: json({ error: 'Authentication required.' }, { status: 401 }) };
-    const { keysByVersion } = await getAesKeys(env);
-    const username = await resolveUsername(user.group_id, user.username, user.username_ciphertext, keysByVersion);
-    return { session: { user_id: user.id, group_id: user.group_id, username, role: user.role } };
 }
 
 function activeModel(env) {
     return normalizeGroqModel(env?.GROQ_MODEL || DEFAULT_GROQ_MODEL);
 }
 
-function mapDbError(err) {
-    const msg = String(err?.message || err || '');
-    if (msg.includes('no such table') || msg.includes('no such column')) {
-        return json({ error: 'Required database table is not ready. Apply schema.sql migration to D1.' }, { status: 503 });
-    }
-    console.error('Agent DB error:', msg);
-    return json({ error: 'Database operation failed.' }, { status: 500 });
-}
-
 async function resolveGroqConfig(env, groupId, keysByVersion) {
     try {
+        await ensureModuleTables(env, 'secrets');
         const row = await env.DB.prepare(
             `SELECT groq_api_key_ciphertext, groq_key_hint, preferred_model
              FROM team_secrets WHERE group_id = ?`
         ).bind(groupId).first();
         if (row?.groq_api_key_ciphertext) {
-            const decrypted = await tryDecryptField(row.groq_api_key_ciphertext, keysByVersion, `secret:${groupId}:groq`, '');
+            const decrypted = await tryDecryptField(
+                row.groq_api_key_ciphertext,
+                keysByVersion,
+                `secret:${groupId}:groq`,
+                '',
+                { passthroughPlaintext: false }
+            );
             if (decrypted && decrypted.trim()) {
                 return {
                     apiKey: decrypted.trim(),
@@ -347,7 +243,7 @@ async function resolveGroqConfig(env, groupId, keysByVersion) {
             }
         }
     } catch {
-        // Table may not exist yet on older databases; fall back to env key.
+        // Fall back to server key
     }
     const envKey = String(env?.GROQ_API_KEY || '').trim();
     return {
@@ -359,6 +255,12 @@ async function resolveGroqConfig(env, groupId, keysByVersion) {
     };
 }
 
+function safePositiveInt(val, fallback, min, max) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
 async function runReadTool(env, session, keysByVersion, name, rawArgs) {
     let args = {};
     try { args = JSON.parse(rawArgs || '{}') || {}; } catch {}
@@ -366,6 +268,7 @@ async function runReadTool(env, session, keysByVersion, name, rawArgs) {
 
     try {
         if (name === 'list_teamcode') {
+            await ensureModuleTables(env, 'teamcode');
             const fname = String(args.filename || '').trim();
             if (fname) {
                 const f = await env.DB.prepare(
@@ -383,6 +286,7 @@ async function runReadTool(env, session, keysByVersion, name, rawArgs) {
         }
 
         if (name === 'list_notebooks') {
+            await ensureModuleTables(env, 'notebooks');
             const q = String(args.query || '').trim().toLowerCase();
             const { results } = await env.DB.prepare(
                 `SELECT id, entry_date, category, title_ciphertext, body_ciphertext, author_user_id, revision
@@ -392,7 +296,9 @@ async function runReadTool(env, session, keysByVersion, name, rawArgs) {
             for (const n of (results || [])) {
                 const aadNb = `nb:${gid}:${n.author_user_id}`;
                 const title = await tryDecryptField(n.title_ciphertext, keysByVersion, aadNb, '');
-                const bodyTxt = (await tryDecryptField(n.body_ciphertext, keysByVersion, aadNb, '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+                const rawBody = await tryDecryptField(n.body_ciphertext, keysByVersion, aadNb, '');
+                const decoded = decodeNotebookBody(rawBody);
+                const bodyTxt = decoded.body.replace(/\s+/g, ' ').trim();
                 if (!q || `${title} ${bodyTxt} ${n.category}`.toLowerCase().includes(q)) {
                     out.push({ id: n.id, date: n.entry_date, category: n.category, title, snippet: bodyTxt.slice(0, 260) });
                 }
@@ -401,6 +307,7 @@ async function runReadTool(env, session, keysByVersion, name, rawArgs) {
         }
 
         if (name === 'list_portfolios') {
+            await ensureModuleTables(env, 'portfolios');
             const { results } = await env.DB.prepare(
                 `SELECT id, title_ciphertext, slides_ciphertext, slide_count, author_user_id, updated_at
                  FROM portfolios WHERE group_id = ? ORDER BY updated_at DESC LIMIT 10`
@@ -418,6 +325,7 @@ async function runReadTool(env, session, keysByVersion, name, rawArgs) {
         }
 
         if (name === 'list_requisitions') {
+            await ensureModuleTables(env, 'requisitions');
             const st = String(args.status || '').trim().toUpperCase();
             const sql = st
                 ? `SELECT id, item_name, vendor, subsystem, quantity, unit_price_cents, total_cents, status FROM requisitions WHERE group_id = ? AND status = ? ORDER BY id DESC LIMIT 20`
@@ -427,12 +335,13 @@ async function runReadTool(env, session, keysByVersion, name, rawArgs) {
         }
 
         if (name === 'list_calendar_events') {
+            await ensureModuleTables(env, 'calendar');
             const { results } = await env.DB.prepare(
                 `SELECT id, event_date, start_time, end_time, category, title_ciphertext, location_ciphertext
-                 FROM team_calendar_events WHERE group_id = ? ORDER BY event_date ASC, start_time ASC LIMIT 15`
+                 FROM team_calendar_events WHERE group_id = ? ORDER BY event_date DESC, start_time DESC LIMIT 15`
             ).bind(gid).all();
             const out = [];
-            for (const e of (results || [])) {
+            for (const e of (results || []).reverse()) {
                 out.push({
                     id: e.id,
                     event_date: e.event_date,
@@ -447,10 +356,42 @@ async function runReadTool(env, session, keysByVersion, name, rawArgs) {
         }
 
         if (name === 'list_widgets') {
+            await ensureModuleTables(env, 'widgets');
             const { results } = await env.DB.prepare(
                 `SELECT id, title, description, category, updated_at FROM team_widgets WHERE group_id = ? ORDER BY updated_at DESC LIMIT 15`
             ).bind(gid).all();
             return { widgets: results || [] };
+        }
+
+        if (name === 'list_tasks') {
+            await ensureModuleTables(env, 'tasks');
+            const st = String(args.status || '').trim().toUpperCase();
+            const sql = st
+                ? `SELECT id, title_ciphertext, subsystem, status, priority, due_date FROM team_tasks WHERE group_id = ? AND status = ? ORDER BY id DESC LIMIT 20`
+                : `SELECT id, title_ciphertext, subsystem, status, priority, due_date FROM team_tasks WHERE group_id = ? ORDER BY id DESC LIMIT 20`;
+            const { results } = await (st ? env.DB.prepare(sql).bind(gid, st) : env.DB.prepare(sql).bind(gid)).all();
+            const tasks = [];
+            for (const t of results || []) {
+                tasks.push({
+                    id: t.id,
+                    title: await tryDecryptField(t.title_ciphertext, keysByVersion, `task:${gid}`, ''),
+                    subsystem: t.subsystem,
+                    status: t.status,
+                    priority: t.priority,
+                    due_date: t.due_date
+                });
+            }
+            return { tasks };
+        }
+
+        if (name === 'list_inventory') {
+            await ensureModuleTables(env, 'inventory');
+            const cat = String(args.category || '').trim().toUpperCase();
+            const sql = cat
+                ? `SELECT id, item_name, category, location, quantity, min_quantity, status, voltage_mv FROM team_inventory WHERE group_id = ? AND category = ? ORDER BY item_name ASC LIMIT 25`
+                : `SELECT id, item_name, category, location, quantity, min_quantity, status, voltage_mv FROM team_inventory WHERE group_id = ? ORDER BY item_name ASC LIMIT 25`;
+            const { results } = await (cat ? env.DB.prepare(sql).bind(gid, cat) : env.DB.prepare(sql).bind(gid)).all();
+            return { inventory: results || [] };
         }
 
         if (name === 'get_scouting_logs') {
@@ -464,13 +405,13 @@ async function runReadTool(env, session, keysByVersion, name, rawArgs) {
 
         if (name === 'lookup_ftcscout') {
             const teamNum = String(args.team_number || '').replace(/[^\d]/g, '').slice(0, 6);
-            if (!teamNum) return { error: 'Valid numeric team_number required.' };
+            if (!teamNum || Number(teamNum) <= 0) return { error: 'Valid numeric team_number required.' };
             const now = new Date();
             const season = now.getUTCMonth() >= 8 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
             const base = 'https://api.ftcscout.org/rest/v1';
             const [profRes, statRes] = await Promise.all([
-                fetch(`${base}/teams/${encodeURIComponent(teamNum)}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) }).catch(() => null),
-                fetch(`${base}/teams/${encodeURIComponent(teamNum)}/quick-stats?season=${season}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) }).catch(() => null)
+                fetch(`${base}/teams/${encodeURIComponent(String(Number(teamNum)))}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) }).catch(() => null),
+                fetch(`${base}/teams/${encodeURIComponent(String(Number(teamNum)))}/quick-stats?season=${season}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) }).catch(() => null)
             ]);
             const profile = profRes?.ok ? await profRes.json().catch(() => null) : null;
             const quickStats = statRes?.ok ? await statRes.json().catch(() => null) : null;
@@ -494,13 +435,13 @@ async function runReadTool(env, session, keysByVersion, name, rawArgs) {
 function buildActionPreview(action, payload) {
     const p = payload || {};
     if (action === 'create_requisition') {
-        const qty = Math.max(1, Math.floor(Number(p.quantity || 1)));
-        const unit = Math.max(0, Math.floor(Number(p.unit_price_cents || 0)));
+        const qty = safePositiveInt(p.quantity, 1, 1, 10_000);
+        const unit = safePositiveInt(p.unit_price_cents, 0, 0, 100_000_000);
         const dollars = ((qty * unit) / 100).toFixed(2);
         return `Item: ${p.item_name || 'Untitled'}\nVendor: ${p.vendor || 'TBD'} | Subsystem: ${p.subsystem || 'GENERAL'}\nQty: ${qty} | Est. Total: $${dollars}${p.notes ? `\nNotes: ${p.notes}` : ''}`;
     }
     if (action === 'create_notebook') {
-        return `Title: ${p.title || 'Untitled'}\nCategory: ${p.category || 'GENERAL'} | Date: ${p.entry_date || new Date().toISOString().slice(0, 10)}\n\n${String(p.body || '').slice(0, 900)}`;
+        return `Title: ${p.title || 'Untitled'}\nCategory: ${p.category || 'GENERAL'} | Date: ${p.entry_date || todayIsoUtc()}\n\n${String(p.body || '').slice(0, 900)}`;
     }
     if (action === 'create_portfolio') {
         const slides = Array.isArray(p.slides) ? p.slides : [];
@@ -516,7 +457,22 @@ function buildActionPreview(action, payload) {
     if (action === 'create_widget') {
         return `Widget: ${p.title || 'Untitled'} (${p.category || 'TOOL'})\nDescription: ${p.description || ''}\n\n${String(p.html || '').slice(0, 600)}`;
     }
+    if (action === 'create_task') {
+        return `Task: ${p.title || 'Untitled'}\nSubsystem: ${p.subsystem || 'GENERAL'} | Priority: ${p.priority || 'MEDIUM'}${p.due_date ? ` | Due: ${p.due_date}` : ''}${p.description ? `\n\n${String(p.description).slice(0, 500)}` : ''}`;
+    }
     return JSON.stringify(p, null, 2).slice(0, 900);
+}
+
+function isCompletePayload(action, p) {
+    if (!p || typeof p !== 'object') return false;
+    if (action === 'create_requisition') return Boolean(String(p.item_name || '').trim());
+    if (action === 'create_notebook') return Boolean(String(p.title || '').trim());
+    if (action === 'create_portfolio') return Boolean(String(p.title || '').trim());
+    if (action === 'create_teamcode' || action === 'update_teamcode') return Boolean(String(p.filename || '').trim());
+    if (action === 'create_calendar_event') return Boolean(String(p.title || '').trim());
+    if (action === 'create_widget') return Boolean(String(p.title || '').trim() && String(p.html || '').trim());
+    if (action === 'create_task') return Boolean(String(p.title || '').trim());
+    return false;
 }
 
 function tryParseStagedAction(rawContent) {
@@ -526,7 +482,7 @@ function tryParseStagedAction(rawContent) {
     try {
         const parsed = JSON.parse(cleaned);
         const action = String(parsed?.action || '').trim();
-        if (!ACTION_TARGET_TAB[action] || !parsed.payload || typeof parsed.payload !== 'object') return null;
+        if (!ACTION_TARGET_TAB[action] || !isCompletePayload(action, parsed.payload)) return null;
         return {
             action,
             target_tab: ACTION_TARGET_TAB[action],
@@ -545,8 +501,9 @@ async function executeStagedAction(env, session, activeAesKey, activeVersion, st
     const summary = String(staged.summary || '').trim();
 
     if (act === 'create_requisition' && p.item_name) {
-        const qty = Math.max(1, Math.min(10000, Math.floor(Number(p.quantity || 1))));
-        const unitCents = Math.max(0, Math.min(100000000, Math.floor(Number(p.unit_price_cents || 0))));
+        await ensureModuleTables(env, 'requisitions');
+        const qty = safePositiveInt(p.quantity, 1, 1, 10_000);
+        const unitCents = safePositiveInt(p.unit_price_cents, 0, 0, 100_000_000);
         const totalCents = qty * unitCents;
         const allowedSubs = new Set(['GENERAL', 'DRIVETRAIN', 'INTAKE', 'OUTTAKE', 'AUTO', 'ELECTRICAL', 'TOOLS', 'OUTREACH']);
         const sub = allowedSubs.has(String(p.subsystem || '').toUpperCase()) ? String(p.subsystem).toUpperCase() : 'GENERAL';
@@ -561,30 +518,57 @@ async function executeStagedAction(env, session, activeAesKey, activeVersion, st
     }
 
     if (act === 'create_notebook' && p.title) {
+        await ensureModuleTables(env, 'notebooks');
         const allowedCats = new Set(['GENERAL', 'BUILD', 'CAD', 'CODE', 'OUTREACH', 'STRATEGY', 'TESTING']);
         const cat = allowedCats.has(String(p.category || '').toUpperCase()) ? String(p.category).toUpperCase() : 'GENERAL';
         const nbAad = `nb:${session.group_id}:${session.user_id}`;
-        const tCt = await encryptField(String(p.title).slice(0, 140), activeAesKey, { keyVersion: activeVersion, aad: nbAad });
-        const bCt = await encryptField(String(p.body || '').slice(0, 20000), activeAesKey, { keyVersion: activeVersion, aad: nbAad });
-        const dateVal = /^\d{4}-\d{2}-\d{2}$/.test(String(p.entry_date || '')) ? String(p.entry_date) : new Date().toISOString().slice(0, 10);
+        const tCt = await encryptField(String(p.title).slice(0, 120), activeAesKey, { keyVersion: activeVersion, aad: nbAad });
+        const bCt = await encryptField(String(p.body || '').slice(0, 16_000) || '(Draft created by AI)', activeAesKey, { keyVersion: activeVersion, aad: nbAad });
+        const dateRaw = String(p.entry_date || '').trim();
+        const dateVal = isValidIsoDate(dateRaw) ? dateRaw : todayIsoUtc();
         const r = await env.DB.prepare(
             `INSERT INTO notebook_entries (group_id, entry_date, category, title_ciphertext, body_ciphertext, author_user_id, last_edited_by_user_id, encryption_key_version)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(session.group_id, dateVal, cat, tCt, bCt, session.user_id, session.user_id, activeVersion).run();
-        const label = String(p.title).slice(0, 140);
+        const label = String(p.title).slice(0, 120);
         return { executed: { type: 'notebook', id: Number(r.meta?.last_row_id), label, target_tab: 'notebooks' }, message: `Created notebook entry: ${label}. ${summary}`.trim() };
     }
 
     if (act === 'create_portfolio' && p.title) {
+        await ensureModuleTables(env, 'portfolios');
         const slides = Array.isArray(p.slides) && p.slides.length
             ? p.slides.slice(0, 20).map((sl, i) => ({
                 id: `s_${Date.now()}_${i}`,
-                title: String(sl.title || `Slide ${i + 1}`).slice(0, 120),
-                body: String(sl.body || '').slice(0, 2000),
-                notes: String(sl.notes || '').slice(0, 1000),
-                layout: 'title-body', theme: 'emerald', align: 'left', fontSize: 'normal', transition: 'fade', footer: ''
+                layout: i === 0 ? 'title' : 'title-body',
+                title: String(sl.title || `Slide ${i + 1}`).slice(0, 160),
+                subtitle: String(sl.subtitle || '').slice(0, 240),
+                body: String(sl.body || '').slice(0, 3000),
+                body2: String(sl.body2 || '').slice(0, 3000),
+                imageUrl: '',
+                bgColor: '#0b110f',
+                accentColor: '#34d399',
+                align: i === 0 ? 'center' : 'left',
+                fontSize: 'normal',
+                transition: 'fade',
+                footer: '',
+                speakerNotes: String(sl.speakerNotes || sl.notes || '').slice(0, 2000)
             }))
-            : [{ id: `s_${Date.now()}`, title: String(p.title).slice(0, 120), body: '', notes: '', layout: 'title-body', theme: 'emerald', align: 'left', fontSize: 'normal', transition: 'fade', footer: '' }];
+            : [{
+                id: `s_${Date.now()}`,
+                layout: 'title',
+                title: String(p.title).slice(0, 160),
+                subtitle: '',
+                body: '',
+                body2: '',
+                imageUrl: '',
+                bgColor: '#0b110f',
+                accentColor: '#34d399',
+                align: 'center',
+                fontSize: 'normal',
+                transition: 'fade',
+                footer: '',
+                speakerNotes: ''
+            }];
         const pfAad = `pf:${session.group_id}:${session.user_id}`;
         const tCt = await encryptField(String(p.title).slice(0, 120), activeAesKey, { keyVersion: activeVersion, aad: pfAad });
         const sCt = await encryptField(JSON.stringify(slides), activeAesKey, { keyVersion: activeVersion, aad: pfAad });
@@ -597,9 +581,11 @@ async function executeStagedAction(env, session, activeAesKey, activeVersion, st
     }
 
     if ((act === 'create_teamcode' || act === 'update_teamcode') && p.filename) {
+        await ensureModuleTables(env, 'teamcode');
         const allowedLangs = new Set(['java', 'python', 'js', 'ts', 'html', 'css', 'json', 'cpp', 'md', 'text']);
         const lang = allowedLangs.has(String(p.language || '').toLowerCase()) ? String(p.language).toLowerCase() : 'java';
-        const fname = String(p.filename).trim().replace(/[^\w.\-\/ ]+/g, '_').slice(0, 120);
+        const fname = String(p.filename).trim().replace(/[^\w.\-\/ ]+/g, '_').replace(/\.{2,}/g, '.').replace(/^\/+|\/+$/g, '').slice(0, 120);
+        if (!fname || fname === '.') throw new Error('Invalid TeamCode filename.');
         const tcAad = `tc:${session.group_id}`;
         const codeCt = await encryptField(String(p.content || '// Generated by Infinity Net AI\n'), activeAesKey, { keyVersion: activeVersion, aad: tcAad });
         const note = String(p.commit_note || 'Applied from AI Review').slice(0, 160);
@@ -610,37 +596,42 @@ async function executeStagedAction(env, session, activeAesKey, activeVersion, st
 
         if (existing) {
             const nextRev = Number(existing.revision) + 1;
-            await env.DB.batch([
-                env.DB.prepare(
-                    `UPDATE team_code_files SET content_ciphertext = ?, language = ?, revision = ?, last_edited_by_user_id = ?, encryption_key_version = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-                     WHERE id = ? AND group_id = ?`
-                ).bind(codeCt, lang, nextRev, session.user_id, activeVersion, existing.id, session.group_id),
-                env.DB.prepare(
-                    `INSERT INTO team_code_versions (file_id, group_id, revision, content_ciphertext, commit_note, author_user_id, encryption_key_version)
-                     VALUES (?, ?, ?, ?, ?, ?, ?)`
-                ).bind(existing.id, session.group_id, nextRev, codeCt, note, session.user_id, activeVersion)
-            ]);
-            return { executed: { type: 'teamcode', id: existing.id, label: `${fname} (v${nextRev})`, target_tab: 'teamcode' }, message: `Updated TeamCode file: ${fname} -> v${nextRev}. ${summary}`.trim() };
-        } else {
-            const r = await env.DB.prepare(
-                `INSERT INTO team_code_files (group_id, filename, language, content_ciphertext, revision, created_by_user_id, last_edited_by_user_id, encryption_key_version)
-                 VALUES (?, ?, ?, ?, 1, ?, ?, ?)`
-            ).bind(session.group_id, fname, lang, codeCt, session.user_id, session.user_id, activeVersion).run();
-            const fileId = Number(r.meta?.last_row_id);
+            const upd = await env.DB.prepare(
+                `UPDATE team_code_files
+                 SET content_ciphertext = ?, language = ?, revision = ?, last_edited_by_user_id = ?,
+                     encryption_key_version = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                 WHERE id = ? AND group_id = ? AND revision = ?`
+            ).bind(codeCt, lang, nextRev, session.user_id, activeVersion, existing.id, session.group_id, existing.revision).run();
+            if (!upd.meta?.changes) {
+                throw new Error('Concurrent edit on TeamCode file. Retry confirming this action.');
+            }
             await env.DB.prepare(
                 `INSERT INTO team_code_versions (file_id, group_id, revision, content_ciphertext, commit_note, author_user_id, encryption_key_version)
-                 VALUES (?, ?, 1, ?, ?, ?, ?)`
-            ).bind(fileId, session.group_id, codeCt, note, session.user_id, activeVersion).run();
-            return { executed: { type: 'teamcode', id: fileId, label: fname, target_tab: 'teamcode' }, message: `Created TeamCode file: ${fname}. ${summary}`.trim() };
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`
+            ).bind(existing.id, session.group_id, nextRev, codeCt, note, session.user_id, activeVersion).run();
+            return { executed: { type: 'teamcode', id: existing.id, label: `${fname} (v${nextRev})`, target_tab: 'teamcode' }, message: `Updated TeamCode file: ${fname} -> v${nextRev}. ${summary}`.trim() };
         }
+        const r = await env.DB.prepare(
+            `INSERT INTO team_code_files (group_id, filename, language, content_ciphertext, revision, created_by_user_id, last_edited_by_user_id, encryption_key_version)
+             VALUES (?, ?, ?, ?, 1, ?, ?, ?)`
+        ).bind(session.group_id, fname, lang, codeCt, session.user_id, session.user_id, activeVersion).run();
+        const fileId = Number(r.meta?.last_row_id);
+        await env.DB.prepare(
+            `INSERT INTO team_code_versions (file_id, group_id, revision, content_ciphertext, commit_note, author_user_id, encryption_key_version)
+             VALUES (?, ?, 1, ?, ?, ?, ?)`
+        ).bind(fileId, session.group_id, codeCt, note, session.user_id, activeVersion).run();
+        return { executed: { type: 'teamcode', id: fileId, label: fname, target_tab: 'teamcode' }, message: `Created TeamCode file: ${fname}. ${summary}`.trim() };
     }
 
     if (act === 'create_calendar_event' && p.title) {
+        await ensureModuleTables(env, 'calendar');
         const allowedCats = new Set(['BUILD', 'COMPETITION', 'OUTREACH', 'DEADLINE', 'MEETING', 'OTHER']);
         const cat = allowedCats.has(String(p.category || '').toUpperCase()) ? String(p.category).toUpperCase() : 'BUILD';
-        const dateVal = /^\d{4}-\d{2}-\d{2}$/.test(String(p.event_date || '')) ? String(p.event_date) : new Date().toISOString().slice(0, 10);
-        const startTime = /^\d{2}:\d{2}$/.test(String(p.start_time || '')) ? String(p.start_time) : '';
-        const endTime = /^\d{2}:\d{2}$/.test(String(p.end_time || '')) ? String(p.end_time) : '';
+        const dateRaw = String(p.event_date || '').trim();
+        const dateVal = isValidIsoDate(dateRaw) ? dateRaw : todayIsoUtc();
+        const startTime = cleanTime24(p.start_time) || '';
+        let endTime = cleanTime24(p.end_time) || '';
+        if (startTime && endTime && endTime < startTime) endTime = '';
         const calAad = `cal:${session.group_id}`;
         const tCt = await encryptField(String(p.title).slice(0, 120), activeAesKey, { keyVersion: activeVersion, aad: calAad });
         const lCt = p.location ? await encryptField(String(p.location).slice(0, 120), activeAesKey, { keyVersion: activeVersion, aad: calAad }) : null;
@@ -654,6 +645,7 @@ async function executeStagedAction(env, session, activeAesKey, activeVersion, st
     }
 
     if (act === 'create_widget' && p.title && p.html) {
+        await ensureModuleTables(env, 'widgets');
         const allowedCats = new Set(['TOOL', 'TIMER', 'SCORE', 'CHECKLIST', 'CUSTOM']);
         const cat = allowedCats.has(String(p.category || '').toUpperCase()) ? String(p.category).toUpperCase() : 'TOOL';
         const accent = /^#[0-9a-fA-F]{3,8}$/.test(String(p.accent || '')) ? String(p.accent) : '#10b981';
@@ -664,6 +656,25 @@ async function executeStagedAction(env, session, activeAesKey, activeVersion, st
         ).bind(session.group_id, String(p.title).slice(0, 80), String(p.description || '').slice(0, 200), cat, accent, htmlCt, session.user_id, activeVersion).run();
         const label = String(p.title).slice(0, 80);
         return { executed: { type: 'widget', id: Number(r.meta?.last_row_id), label, target_tab: 'widgets' }, message: `Created HTML widget: ${label}. ${summary}`.trim() };
+    }
+
+    if (act === 'create_task' && p.title) {
+        await ensureModuleTables(env, 'tasks');
+        const allowedSubs = new Set(['GENERAL', 'DRIVETRAIN', 'INTAKE', 'OUTTAKE', 'AUTO', 'CAD', 'CODE', 'ELECTRICAL', 'STRATEGY', 'OUTREACH']);
+        const sub = allowedSubs.has(String(p.subsystem || '').toUpperCase()) ? String(p.subsystem).toUpperCase() : 'GENERAL';
+        const allowedPrio = new Set(['LOW', 'MEDIUM', 'HIGH', 'URGENT']);
+        const prio = allowedPrio.has(String(p.priority || '').toUpperCase()) ? String(p.priority).toUpperCase() : 'MEDIUM';
+        const dueRaw = String(p.due_date || '').trim();
+        const dueDate = isValidIsoDate(dueRaw) ? dueRaw : '';
+        const taskAad = `task:${session.group_id}`;
+        const tCt = await encryptField(String(p.title).slice(0, 140), activeAesKey, { keyVersion: activeVersion, aad: taskAad });
+        const dCt = p.description ? await encryptField(String(p.description).slice(0, 2000), activeAesKey, { keyVersion: activeVersion, aad: taskAad }) : null;
+        const r = await env.DB.prepare(
+            `INSERT INTO team_tasks (group_id, title_ciphertext, description_ciphertext, subsystem, status, priority, due_date, created_by_user_id, updated_by_user_id, revision, encryption_key_version)
+             VALUES (?, ?, ?, ?, 'TODO', ?, ?, ?, ?, 1, ?)`
+        ).bind(session.group_id, tCt, dCt, sub, prio, dueDate, session.user_id, session.user_id, activeVersion).run();
+        const label = String(p.title).slice(0, 140);
+        return { executed: { type: 'task', id: Number(r.meta?.last_row_id), label, target_tab: 'tasks' }, message: `Created task: ${label}. ${summary}`.trim() };
     }
 
     throw new Error('Staged action payload was incomplete or unsupported.');
@@ -699,6 +710,8 @@ async function handleGet(request, env) {
                 displayStatus = 'PENDING_REVIEW';
                 displayResult = pendingAction.summary || 'Waiting for review & approval.';
             } catch {}
+        } else if (r.status === 'COMPLETED' && decResult.startsWith('Discarded by @')) {
+            displayStatus = 'CANCELLED';
         }
         return {
             id: r.id,
@@ -710,6 +723,7 @@ async function handleGet(request, env) {
             result: displayResult,
             pending_action: pendingAction,
             total_tokens: Number(r.total_tokens || 0),
+            created_by_user_id: r.created_by_user_id,
             author_username: await resolveUsername(r.group_id, r.author_username, r.author_username_ct, keysByVersion),
             created_at: r.created_at
         };
@@ -721,6 +735,7 @@ async function handleGet(request, env) {
         key_source: groqCfg.key_source,
         key_hint: groqCfg.key_hint,
         model: groqCfg.model,
+        supported_models: Array.from(ALLOWED_GROQ_MODELS),
         supported_tasks: Array.from(ALLOWED_TASK_TYPES),
         tasks
     });
@@ -730,13 +745,13 @@ async function handlePost(request, env) {
     const { session, response } = await requireAuth(request, env);
     if (response) return response;
 
-    const parsed = await readJson(request);
+    const parsed = await readJson(request, MAX_AGENT_JSON_BYTES);
     if (!parsed.ok) return json({ error: parsed.error }, { status: 400 });
 
     const { activeVersion, activeAesKey, keysByVersion } = await getAesKeys(env);
     const controlAction = String(parsed.data.action || '').trim();
 
-    // 1. APPROVE & APPLY staged review action
+    // 1. APPROVE & APPLY staged review action (ownership + atomic claim)
     if (controlAction === 'confirm_action') {
         const taskId = Number(parsed.data.task_id);
         if (!Number.isInteger(taskId) || taskId <= 0) return json({ error: 'Invalid task_id.' }, { status: 400 });
@@ -744,23 +759,50 @@ async function handlePost(request, env) {
             `SELECT id, group_id, created_by_user_id, status, result_ciphertext FROM agent_tasks WHERE id = ? AND group_id = ?`
         ).bind(taskId, session.group_id).first();
         if (!row) return json({ error: 'Pending AI action not found.' }, { status: 404 });
+
+        const canAct = Number(row.created_by_user_id) === Number(session.user_id) ||
+            ['CAPTAIN', 'ADMIN'].includes(session.role);
+        if (!canAct) {
+            return json({ error: 'Only the task creator, a CAPTAIN, or an ADMIN can approve this action.' }, { status: 403 });
+        }
         if (row.status !== 'QUEUED') return json({ error: 'This AI action has already been processed.' }, { status: 409 });
+
+        const claim = await env.DB.prepare(
+            `UPDATE agent_tasks SET status = 'RUNNING', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ? AND group_id = ? AND status = 'QUEUED'`
+        ).bind(taskId, session.group_id).run();
+        if (!claim.meta?.changes) {
+            return json({ error: 'This AI action is already being processed.' }, { status: 409 });
+        }
 
         const aad = agentAad(row.group_id, row.created_by_user_id);
         const dec = await tryDecryptField(row.result_ciphertext, keysByVersion, aad, '');
-        if (!dec.startsWith(PENDING_PREFIX)) return json({ error: 'No staged action found for this task.' }, { status: 400 });
+        if (!dec.startsWith(PENDING_PREFIX)) {
+            await env.DB.prepare(`UPDATE agent_tasks SET status = 'QUEUED' WHERE id = ? AND group_id = ?`).bind(taskId, session.group_id).run();
+            return json({ error: 'No staged action found for this task.' }, { status: 400 });
+        }
 
-        const staged = JSON.parse(dec.slice(PENDING_PREFIX.length));
-        const { executed, message } = await executeStagedAction(env, session, activeAesKey, activeVersion, staged);
-        const resultCt = await encryptField(message, activeAesKey, { keyVersion: activeVersion, aad });
-        await env.DB.prepare(
-            `UPDATE agent_tasks SET status = 'COMPLETED', result_ciphertext = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ? AND group_id = ?`
-        ).bind(resultCt, taskId, session.group_id).run();
-
-        return json({ ok: true, id: taskId, status: 'COMPLETED', executed_action: executed, result: message });
+        try {
+            const staged = JSON.parse(dec.slice(PENDING_PREFIX.length));
+            const { executed, message } = await executeStagedAction(env, session, activeAesKey, activeVersion, staged);
+            const resultCt = await encryptField(message, activeAesKey, { keyVersion: activeVersion, aad });
+            await env.DB.prepare(
+                `UPDATE agent_tasks
+                 SET status = 'COMPLETED', result_ciphertext = ?, encryption_key_version = ?,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                 WHERE id = ? AND group_id = ?`
+            ).bind(resultCt, activeVersion, taskId, session.group_id).run();
+            return json({ ok: true, id: taskId, status: 'COMPLETED', executed_action: executed, result: message });
+        } catch (err) {
+            await env.DB.prepare(
+                `UPDATE agent_tasks SET status = 'QUEUED', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                 WHERE id = ? AND group_id = ?`
+            ).bind(taskId, session.group_id).run();
+            return json({ error: String(err?.message || 'Failed to apply staged action.') }, { status: 400 });
+        }
     }
 
-    // 2. DISCARD staged review action (no changes made to any app table)
+    // 2. DISCARD staged review action
     if (controlAction === 'cancel_action') {
         const taskId = Number(parsed.data.task_id);
         if (!Number.isInteger(taskId) || taskId <= 0) return json({ error: 'Invalid task_id.' }, { status: 400 });
@@ -768,14 +810,23 @@ async function handlePost(request, env) {
             `SELECT id, group_id, created_by_user_id, status FROM agent_tasks WHERE id = ? AND group_id = ?`
         ).bind(taskId, session.group_id).first();
         if (!row) return json({ error: 'Pending AI action not found.' }, { status: 404 });
+
+        const canAct = Number(row.created_by_user_id) === Number(session.user_id) ||
+            ['CAPTAIN', 'ADMIN'].includes(session.role);
+        if (!canAct) {
+            return json({ error: 'Only the task creator, a CAPTAIN, or an ADMIN can discard this action.' }, { status: 403 });
+        }
         if (row.status !== 'QUEUED') return json({ error: 'Already processed.' }, { status: 409 });
 
         const aad = agentAad(row.group_id, row.created_by_user_id);
         const msg = `Discarded by @${session.username} — no files or records were changed.`;
         const resultCt = await encryptField(msg, activeAesKey, { keyVersion: activeVersion, aad });
         await env.DB.prepare(
-            `UPDATE agent_tasks SET status = 'COMPLETED', result_ciphertext = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ? AND group_id = ?`
-        ).bind(resultCt, taskId, session.group_id).run();
+            `UPDATE agent_tasks
+             SET status = 'COMPLETED', result_ciphertext = ?, encryption_key_version = ?,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ? AND group_id = ? AND status = 'QUEUED'`
+        ).bind(resultCt, activeVersion, taskId, session.group_id).run();
 
         return json({ ok: true, id: taskId, status: 'CANCELLED', result: msg });
     }
@@ -855,16 +906,17 @@ async function handlePost(request, env) {
                 const errText = `Groq API error (HTTP ${res.status}, ${model})${errDetail ? ': ' + errDetail : '.'}`;
                 const errCt = await encryptField(errText, activeAesKey, { keyVersion: activeVersion, aad });
                 await env.DB.prepare(
-                    `UPDATE agent_tasks SET status = 'FAILED', result_ciphertext = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`
-                ).bind(errCt, taskId).run();
+                    `UPDATE agent_tasks SET status = 'FAILED', result_ciphertext = ?, encryption_key_version = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`
+                ).bind(errCt, activeVersion, taskId).run();
                 return json({ error: errText, id: taskId, status: 'FAILED' }, { status: 502 });
             }
             const data = await res.json();
             totalTokens += Number(data?.usage?.total_tokens || 0);
             const msg = data?.choices?.[0]?.message;
             if (msg?.tool_calls && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0 && withTools) {
-                chatMessages.push(msg);
-                for (const tc of msg.tool_calls.slice(0, 3)) {
+                const calls = msg.tool_calls.slice(0, 3);
+                chatMessages.push({ ...msg, tool_calls: calls });
+                for (const tc of calls) {
                     const toolOut = await runReadTool(env, session, keysByVersion, tc.function?.name, tc.function?.arguments);
                     chatMessages.push({
                         role: 'tool',
@@ -878,13 +930,12 @@ async function handlePost(request, env) {
             break;
         }
 
-        // Check if AI proposed a write action — stage for human review BEFORE touching D1!
         const staged = useAutoTools ? tryParseStagedAction(rawContent) : null;
         if (staged) {
             const stagedCt = await encryptField(PENDING_PREFIX + JSON.stringify(staged), activeAesKey, { keyVersion: activeVersion, aad });
             await env.DB.prepare(
-                `UPDATE agent_tasks SET status = 'QUEUED', result_ciphertext = ?, total_tokens = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`
-            ).bind(stagedCt, totalTokens, taskId).run();
+                `UPDATE agent_tasks SET status = 'QUEUED', result_ciphertext = ?, total_tokens = ?, encryption_key_version = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`
+            ).bind(stagedCt, totalTokens, activeVersion, taskId).run();
             return json({
                 ok: true,
                 id: taskId,
@@ -898,13 +949,14 @@ async function handlePost(request, env) {
             }, { status: 200 });
         }
 
-        const resultCt = await encryptField(rawContent || '[Empty response]', activeAesKey, { keyVersion: activeVersion, aad });
+        const finalResult = rawContent || 'Finished checking team tools without a text summary. Try asking more specifically.';
+        const resultCt = await encryptField(finalResult, activeAesKey, { keyVersion: activeVersion, aad });
         await env.DB.prepare(
             `UPDATE agent_tasks
-             SET status = 'COMPLETED', result_ciphertext = ?, total_tokens = ?,
+             SET status = 'COMPLETED', result_ciphertext = ?, total_tokens = ?, encryption_key_version = ?,
                  updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
              WHERE id = ?`
-        ).bind(resultCt, totalTokens, taskId).run();
+        ).bind(resultCt, totalTokens, activeVersion, taskId).run();
 
         return json({
             ok: true,
@@ -913,29 +965,52 @@ async function handlePost(request, env) {
             provider: 'groq',
             model,
             status: 'COMPLETED',
-            result: rawContent,
+            result: finalResult,
             total_tokens: totalTokens
         }, { status: 201 });
     } catch (err) {
         const errMsg = `Agent execution failed: ${err?.message || 'timeout'}`;
         const errCt = await encryptField(errMsg, activeAesKey, { keyVersion: activeVersion, aad });
         await env.DB.prepare(
-            `UPDATE agent_tasks SET status = 'FAILED', result_ciphertext = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`
-        ).bind(errCt, taskId).run();
+            `UPDATE agent_tasks SET status = 'FAILED', result_ciphertext = ?, encryption_key_version = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`
+        ).bind(errCt, activeVersion, taskId).run();
         return json({ error: 'Groq request timed out or failed.', id: taskId, status: 'FAILED' }, { status: 502 });
     }
 }
 
+async function handleDelete(request, env, url) {
+    const { session, response } = await requireAuth(request, env);
+    if (response) return response;
+
+    const id = Number(url.searchParams.get('id'));
+    if (!Number.isInteger(id) || id <= 0) return json({ error: 'Invalid task id.' }, { status: 400 });
+
+    const row = await env.DB.prepare(
+        `SELECT id, created_by_user_id FROM agent_tasks WHERE id = ? AND group_id = ?`
+    ).bind(id, session.group_id).first();
+    if (!row) return json({ error: 'Agent task not found.' }, { status: 404 });
+
+    const canDelete = Number(row.created_by_user_id) === Number(session.user_id) || session.role === 'ADMIN';
+    if (!canDelete) return json({ error: 'Only the task author or an ADMIN can delete this task.' }, { status: 403 });
+
+    await env.DB.prepare(`DELETE FROM agent_tasks WHERE id = ? AND group_id = ?`).bind(id, session.group_id).run();
+    return json({ ok: true, deleted_id: id });
+}
+
 export async function onRequest({ request, env }) {
-    if (!env?.DB || typeof env.DB.prepare !== 'function' || !env?.DATA_ENCRYPTION_KEY) {
-        return json({ error: 'Server is not fully configured (missing DB or DATA_ENCRYPTION_KEY).' }, { status: 503 });
+    const missing = checkRuntimeConfig(env);
+    if (missing.length > 0) {
+        return json({ error: `Server is not fully configured. Missing ${missing.join(', ')}.` }, { status: 503 });
     }
+    const url = new URL(request.url);
     const method = request.method.toUpperCase();
     try {
+        await ensureModuleTables(env, 'agent');
         if (method === 'GET') return await handleGet(request, env);
         if (method === 'POST') return await handlePost(request, env);
-        return json({ error: 'Method not allowed.' }, { status: 405, headers: { Allow: 'GET, POST' } });
+        if (method === 'DELETE') return await handleDelete(request, env, url);
+        return methodNotAllowed('GET, POST, DELETE');
     } catch (err) {
-        return mapDbError(err);
+        return mapDbError(err, 'Agent API');
     }
 }

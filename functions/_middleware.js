@@ -12,11 +12,40 @@ const CSP = [
     "frame-ancestors 'none'"
 ].join('; ');
 
+const STATIC_CSP = [
+    "default-src 'self'",
+    "script-src 'none'",
+    "style-src 'self'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'"
+].join('; ');
+
 export async function onRequest(context) {
     const { request, next, env } = context;
     const pathname = new URL(request.url).pathname;
+
+    // Never expose internal helper modules under /_lib
+    if (pathname === '/_lib' || pathname.startsWith('/_lib/')) {
+        return new Response(JSON.stringify({ error: 'Not found.' }), {
+            status: 404,
+            headers: {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff'
+            }
+        });
+    }
+
     const isApi = pathname.startsWith('/api/');
     const isRoboticsPage = pathname === '/robotics' || pathname.startsWith('/robotics/');
+    const isStaticHtmlPage =
+        pathname === '/' ||
+        pathname === '/index.html' ||
+        pathname === '/privacy.html' ||
+        pathname === '/terms.html';
 
     try {
         const response = await next();
@@ -27,6 +56,8 @@ export async function onRequest(context) {
 
         if (isRoboticsPage && contentType.includes('text/html')) {
             headers.set('Content-Security-Policy', CSP);
+        } else if (isStaticHtmlPage && contentType.includes('text/html')) {
+            headers.set('Content-Security-Policy', STATIC_CSP);
         }
         headers.set('X-Content-Type-Options', 'nosniff');
         headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');

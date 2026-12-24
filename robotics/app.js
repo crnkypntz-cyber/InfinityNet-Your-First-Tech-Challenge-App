@@ -9,7 +9,7 @@ const SESSION_TOKEN_KEY = 'ftc_17034_session_token_v3';
 const PIT_LAYOUT_KEY_PREFIX = 'ftc_17034_pit_layout_v1';
 const PIT_STATE_KEY_PREFIX = 'ftc_17034_pit_state_v1';
 
-const ALL_HUB_TABS = ['dashboard', 'scouting', 'fieldmap', 'ftcscout', 'frcstats', 'frcnotes', 'chat', 'feeds', 'pitlayout', 'notebooks', 'portfolios', 'requisitions', 'teamcode', 'widgets', 'agent', 'calendar', 'appstore', 'settings'];
+const ALL_HUB_TABS = ['dashboard', 'scouting', 'fieldmap', 'ftcscout', 'frcstats', 'frcnotes', 'tasks', 'attendance', 'chat', 'feeds', 'pitlayout', 'notebooks', 'portfolios', 'requisitions', 'inventory', 'teamcode', 'widgets', 'agent', 'calendar', 'appstore', 'settings'];
 
 const REACTION_DEFS = [
     { code: 'CHECK', label: 'ACK' },
@@ -22,13 +22,32 @@ const REACTION_DEFS = [
 // Pit menu starts blank so each team builds their own layout from scratch.
 const DEFAULT_PIT_WIDGETS = [];
 
-const DEFAULT_PIT_BATTERIES = [];
+const DEFAULT_PIT_BATTERIES = [
+    { id: 'BAT-01', volts: '13.4V', status: 'CHARGED' },
+    { id: 'BAT-02', volts: '13.1V', status: 'READY' },
+    { id: 'BAT-03', volts: '12.9V', status: 'IN ROBOT' },
+    { id: 'BAT-04', volts: '12.5V', status: 'CHARGING' }
+];
 
-const DEFAULT_PIT_CHECKLIST = [];
+const DEFAULT_PIT_CHECKLIST = [
+    { text: 'Main battery >= 13.0V & strapped securely', done: false },
+    { text: 'Auto OpMode & alliance side verified', done: false },
+    { text: 'Fasteners, belts, and bumpers inspected', done: false },
+    { text: 'Driver Station paired & gamepads tested', done: false }
+];
 
 const hubState = {
     user: null,
+    team: null,
     roster: [],
+    editingScoutId: null,
+    chatLoadSeq: 0,
+    lastChatSignature: '',
+    editingChatMsgId: null,
+    pinnedDrawerOpen: false,
+    editingWidgetLocalId: null,
+    nbSearchSeq: 0,
+    isFlushingScoutingQueue: false,
     authMode: 'login',
     pendingChallengeToken: null,
     activeTab: 'dashboard',
@@ -103,6 +122,7 @@ const hubState = {
         tasks: []
     }
 };
+window.hubState = hubState;
 
 function escapeHtml(str) {
     return String(str ?? '')
@@ -139,20 +159,168 @@ function showHubToast(message, isWarning = false) {
     }, 3200);
 }
 
+function safeHexColor(val, fallback = '#10b981') {
+    const s = String(val || '').trim();
+    return /^#[0-9a-f]{3,8}$/i.test(s) ? s : fallback;
+}
+
+function csvCell(val) {
+    let s = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+}
+
+function downloadBlobFile(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+    }, 1000);
+}
+
+function togglePasswordVisibility(inputId, btn) {
+    const inp = document.getElementById(inputId);
+    if (!inp) return;
+    const isPw = inp.type === 'password';
+    inp.type = isPw ? 'text' : 'password';
+    if (btn) btn.textContent = isPw ? 'HIDE' : 'SHOW';
+}
+
+function openHubConfirmModal({ title = 'Confirm Action', message = '', confirmLabel = 'Confirm', danger = false } = {}) {
+    const modal = document.getElementById('hub-confirm-modal');
+    if (!modal) return Promise.resolve(window.confirm(message || title));
+    return new Promise((resolve) => {
+        const titleEl = document.getElementById('hub-confirm-title');
+        const msgEl = document.getElementById('hub-confirm-message');
+        const inpEl = document.getElementById('hub-confirm-input');
+        const okBtn = document.getElementById('hub-confirm-ok');
+        const cancelBtn = document.getElementById('hub-confirm-cancel');
+        if (titleEl) titleEl.textContent = title;
+        if (msgEl) msgEl.textContent = message;
+        if (inpEl) inpEl.classList.add('hidden');
+        if (okBtn) {
+            okBtn.textContent = confirmLabel;
+            okBtn.className = danger ? 'btn-glass px-4 py-2 text-xs text-rose-200 border-rose-400/60 bg-rose-500/20' : 'btn-neon px-4 py-2 text-xs';
+        }
+        modal.classList.remove('hidden');
+        const cleanup = (result) => {
+            modal.classList.add('hidden');
+            okBtn?.removeEventListener('click', onOk);
+            cancelBtn?.removeEventListener('click', onCancel);
+            modal.removeEventListener('click', onBackdrop);
+            document.removeEventListener('keydown', onKey);
+            resolve(result);
+        };
+        const onOk = () => cleanup(true);
+        const onCancel = () => cleanup(false);
+        const onBackdrop = (ev) => { if (ev.target === modal) cleanup(false); };
+        const onKey = (ev) => { if (ev.key === 'Escape') cleanup(false); };
+        okBtn?.addEventListener('click', onOk);
+        cancelBtn?.addEventListener('click', onCancel);
+        modal.addEventListener('click', onBackdrop);
+        document.addEventListener('keydown', onKey);
+        okBtn?.focus();
+    });
+}
+
+function openHubPromptModal({ title = 'Enter Value', message = '', defaultValue = '', placeholder = '', confirmLabel = 'OK' } = {}) {
+    const modal = document.getElementById('hub-confirm-modal');
+    if (!modal) return Promise.resolve(window.prompt(message || title, defaultValue));
+    return new Promise((resolve) => {
+        const titleEl = document.getElementById('hub-confirm-title');
+        const msgEl = document.getElementById('hub-confirm-message');
+        const inpEl = document.getElementById('hub-confirm-input');
+        const okBtn = document.getElementById('hub-confirm-ok');
+        const cancelBtn = document.getElementById('hub-confirm-cancel');
+        if (titleEl) titleEl.textContent = title;
+        if (msgEl) msgEl.textContent = message;
+        if (inpEl) {
+            inpEl.classList.remove('hidden');
+            inpEl.value = defaultValue;
+            inpEl.placeholder = placeholder;
+        }
+        if (okBtn) {
+            okBtn.textContent = confirmLabel;
+            okBtn.className = 'btn-neon px-4 py-2 text-xs';
+        }
+        modal.classList.remove('hidden');
+        const cleanup = (val) => {
+            modal.classList.add('hidden');
+            okBtn?.removeEventListener('click', onOk);
+            cancelBtn?.removeEventListener('click', onCancel);
+            inpEl?.removeEventListener('keydown', onInpKey);
+            modal.removeEventListener('click', onBackdrop);
+            document.removeEventListener('keydown', onKey);
+            resolve(val);
+        };
+        const onOk = () => cleanup(inpEl ? inpEl.value : '');
+        const onCancel = () => cleanup(null);
+        const onInpKey = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); onOk(); } };
+        const onBackdrop = (ev) => { if (ev.target === modal) cleanup(null); };
+        const onKey = (ev) => { if (ev.key === 'Escape') cleanup(null); };
+        okBtn?.addEventListener('click', onOk);
+        cancelBtn?.addEventListener('click', onCancel);
+        inpEl?.addEventListener('keydown', onInpKey);
+        modal.addEventListener('click', onBackdrop);
+        document.addEventListener('keydown', onKey);
+        setTimeout(() => inpEl?.focus(), 0);
+    });
+}
+window.openHubConfirmModal = openHubConfirmModal;
+window.openHubPromptModal = openHubPromptModal;
+
+function getStoredSessionToken() {
+    try {
+        return sessionStorage.getItem(SESSION_TOKEN_KEY) || localStorage.getItem(SESSION_TOKEN_KEY) || '';
+    } catch {
+        return '';
+    }
+}
+
+function saveSessionToken(token, remember = true) {
+    try {
+        sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+        if (remember) localStorage.setItem(SESSION_TOKEN_KEY, token);
+        else localStorage.removeItem(SESSION_TOKEN_KEY);
+    } catch { /* ignore */ }
+}
+
+function clearSessionToken() {
+    try {
+        sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        localStorage.removeItem(SESSION_TOKEN_KEY);
+    } catch { /* ignore */ }
+}
+
 function getAuthHeaders(includeJson = false) {
     const headers = {};
     if (includeJson) headers['Content-Type'] = 'application/json';
-    try {
-        const token = sessionStorage.getItem(SESSION_TOKEN_KEY);
-        if (token) headers['X-Session-Token'] = token;
-        if (hubState.user && hubState.user.group_id) {
-            headers['X-Group-Id'] = String(hubState.user.group_id).trim().toUpperCase();
-        }
-    } catch {
-        // Ignore storage restrictions
+    const token = getStoredSessionToken();
+    if (token) headers['X-Session-Token'] = token;
+    if (hubState.user && hubState.user.group_id) {
+        headers['X-Group-Id'] = String(hubState.user.group_id).trim().toUpperCase();
     }
     return headers;
 }
+
+async function infinityApiFetch(url, options = {}) {
+    const includeJson = Boolean(options.body && typeof options.body === 'string');
+    const headers = Object.assign(getAuthHeaders(includeJson), options.headers || {});
+    const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
+    const ct = res.headers.get('content-type') || '';
+    const data = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
+    if (res.status === 401 && !String(url).includes('/api/me')) {
+        logoutOperatorSession(true);
+    }
+    return { res, ok: res.ok, data };
+}
+window.infinityApiFetch = infinityApiFetch;
 
 function updateUserHeaderBadges() {
     const subEl = document.getElementById('auth-user-subtitle');
@@ -195,20 +363,25 @@ function setAuthModalMode(mode) {
     if (step1Form) step1Form.classList.remove('hidden');
     if (step2Form) step2Form.classList.add('hidden');
 
+    const pwInput = document.getElementById('onboarding-password-input');
+    const pass2Hint = document.getElementById('onboarding-2fa-hint');
+    if (pass2Hint) { pass2Hint.classList.add('hidden'); pass2Hint.textContent = ''; }
     if (hubState.authMode === 'register') {
-        if (titleEl) titleEl.textContent = 'Create 2FA Group Account';
+        if (titleEl) titleEl.textContent = 'Create 2FA Account';
         if (subEl) subEl.textContent = 'Register inside your Group/Team Code with a Primary Password and a separate 2FA Second Security Password.';
         if (submitBtn) submitBtn.textContent = 'Create 2FA Account & Enter Hub ->';
         if (secondWrap) secondWrap.classList.remove('hidden');
         if (secondInput) secondInput.required = true;
+        if (pwInput) { pwInput.minLength = 8; pwInput.setAttribute('autocomplete', 'new-password'); }
         setButtonActiveNeon(regTab, true);
         setButtonActiveNeon(loginTab, false);
     } else {
-        if (titleEl) titleEl.textContent = 'Operator Sign In (Step 1 of 2)';
+        if (titleEl) titleEl.textContent = 'Sign In (Step 1 of 2)';
         if (subEl) subEl.textContent = 'Enter your Group Code, Username, and Primary Password. Step 2 verifies your 2FA Security Password.';
         if (submitBtn) submitBtn.textContent = 'Continue to 2FA Verification ->';
         if (secondWrap) secondWrap.classList.add('hidden');
         if (secondInput) secondInput.required = false;
+        if (pwInput) { pwInput.minLength = 4; pwInput.setAttribute('autocomplete', 'current-password'); }
         setButtonActiveNeon(loginTab, true);
         setButtonActiveNeon(regTab, false);
     }
@@ -243,16 +416,23 @@ async function initOperatorAuth() {
 
         if (res.ok && data && data.authenticated && data.registered && data.user) {
             hubState.user = data.user;
+            hubState.team = data.team || null;
             hubState.roster = Array.isArray(data.roster) ? data.roster : [];
+            applySavedUiPrefs();
             updateUserHeaderBadges();
+            updateOfflineQueueBadge();
             document.getElementById('onboarding-modal')?.classList.add('hidden');
 
             loadPitLayoutState();
             renderGroupRoster();
+            renderPinnedSidebarApps();
+            window.frcUpgrade?.onAuthChange?.(hubState.user);
+            window.teamOps?.onAuthChange?.(hubState.user, hubState.team, hubState.roster);
             await Promise.all([
                 loadScoutingLogs(),
                 loadChannelMessages(false),
-                loadCaptainAndPublicFeeds(false)
+                loadCaptainAndPublicFeeds(false),
+                loadDashboardInstalledApps()
             ]);
             renderPitWidgets();
             await flushOfflineQueue(true);
@@ -285,45 +465,76 @@ async function initOperatorAuth() {
     }
 }
 
-function logoutOperatorSession() {
-    let existingToken = null;
-    try {
-        existingToken = sessionStorage.getItem(SESSION_TOKEN_KEY) || localStorage.getItem(SESSION_TOKEN_KEY);
-        sessionStorage.removeItem(SESSION_TOKEN_KEY);
-        localStorage.removeItem(SESSION_TOKEN_KEY);
-    } catch {
-        // Ignore
-    }
+function logoutOperatorSession(expired = false) {
+    const existingToken = getStoredSessionToken();
+    clearSessionToken();
     if (existingToken) {
-        // Best-effort server-side revocation of the DB session token.
         fetch('/api/me', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-Session-Token': existingToken
-            },
+            headers: { 'Content-Type': 'application/json', 'X-Session-Token': existingToken },
             credentials: 'same-origin',
             body: JSON.stringify({ step: 'logout' })
         }).catch(() => {});
     }
     hubState.user = null;
+    hubState.team = null;
     hubState.roster = [];
+    hubState.cachedMessages = [];
+    hubState.cachedCaptainFeed = [];
+    hubState.cachedPublicFeed = [];
+    hubState.cachedScoutingLogs = [];
+    hubState.lastChatSignature = '';
     hubState.pendingChallengeToken = null;
     hubState.activeChannel = '#general';
     hubState.replyTarget = null;
-    if (hubState.chatPollTimer) clearInterval(hubState.chatPollTimer);
+    hubState.editingChatMsgId = null;
+    hubState.editingScoutId = null;
+    hubState.notebooks.entries = [];
+    hubState.notebooks.selectedId = null;
+    hubState.notebooks.editingId = null;
+    hubState.portfolios.decks = [];
+    hubState.portfolios.activeDeckId = null;
+    hubState.portfolios.undoStack = [];
+    hubState.portfolios.redoStack = [];
+    hubState.portfolios.dirty = false;
+    hubState.requisitions.items = [];
+    hubState.agent.tasks = [];
+    teamCodeState.files = [];
+    teamCodeState.activeFile = null;
+    teamCodeState.versions = [];
+    calState.events = [];
+    installedWidgetsCache.clear();
+    if (hubState.chatPollTimer) { clearInterval(hubState.chatPollTimer); hubState.chatPollTimer = null; }
+    if (hubState.pit.timerInterval) { clearInterval(hubState.pit.timerInterval); hubState.pit.timerInterval = null; hubState.pit.timerRunning = false; }
+    hubState.pit.kiosk = false;
+    document.body.classList.remove('pit-kiosk-active');
+    document.getElementById('pit-kiosk-exit-bar')?.classList.add('hidden');
+    closeAppFullscreen();
+    closePortfolioPresenter();
+    window.infinitySidebarNav?.setDrawerOpen?.(false);
 
+    ['dash-installed-apps-grid', 'dash-roster-list', 'chat-messages-feed', 'captain-feed-list', 'public-feed-list', 'scouting-logs-list', 'notebook-list', 'req-table-body', 'teamcode-files-list', 'teamcode-versions-list', 'agent-tasks-list', 'appstore-grid', 'dash-ai-response-area'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = '';
+    });
+    renderPinnedSidebarApps();
     updateUserHeaderBadges();
+    updateOfflineQueueBadge();
+    window.frcUpgrade?.onAuthChange?.(null);
+    window.teamOps?.onAuthChange?.(null, null, []);
 
     const pass1 = document.getElementById('onboarding-password-input');
     const pass2 = document.getElementById('onboarding-2fa-password-input');
     const regPass2 = document.getElementById('onboarding-register-second-password');
+    const grpCode = document.getElementById('onboarding-group-code-input');
     if (pass1) pass1.value = '';
     if (pass2) pass2.value = '';
     if (regPass2) regPass2.value = '';
+    if (grpCode) grpCode.value = '';
 
     setAuthModalMode('login');
     document.getElementById('onboarding-modal')?.classList.remove('hidden');
+    if (expired) showHubToast('Session expired — please sign in again', true);
 }
 
 async function submitOperatorAuthStep1(event) {
@@ -337,8 +548,8 @@ async function submitOperatorAuthStep1(event) {
 
     const groupId = String(groupInput?.value || '').trim().toUpperCase();
     const username = String(userInput?.value || '').trim();
-    const password = String(passInput?.value || '').trim();
-    const secondPassword = String(regSecondInput?.value || '').trim();
+    const password = String(passInput?.value || '');
+    const secondPassword = String(regSecondInput?.value || '');
 
     const groupCodeInput = document.getElementById('onboarding-group-code-input');
     const groupCode = String(groupCodeInput?.value || '').trim();
@@ -391,18 +602,26 @@ async function submitOperatorAuthStep1(event) {
             const bannerEl = document.getElementById('auth-2fa-identity-banner');
             const labelEl = document.getElementById('onboarding-2fa-label');
 
-            if (titleEl) titleEl.textContent = '2FA Verification (Step 2 of 2)';
+            if (titleEl) titleEl.textContent = '2FA Verify (Step 2 of 2)';
             if (bannerEl) bannerEl.textContent = 'Group ' + data.groupId + ' // @' + data.username;
 
+            const pass2Input = document.getElementById('onboarding-2fa-password-input');
+            const pass2Hint = document.getElementById('onboarding-2fa-hint');
             if (data.needs2FAEnrollment) {
                 if (subEl) subEl.textContent = 'Set a new 2FA Second Security Password to upgrade your account security.';
-                if (labelEl) labelEl.textContent = 'CREATE YOUR 2FA SECOND SECURITY PASSWORD';
+                if (labelEl) labelEl.textContent = 'CREATE YOUR 2FA SECOND SECURITY PASSWORD (MIN 8 CHARS)';
+                if (pass2Input) { pass2Input.minLength = 8; pass2Input.setAttribute('autocomplete', 'new-password'); }
+                if (pass2Hint) {
+                    pass2Hint.textContent = 'Choose a new 8+ character password different from your primary password. Your old data stays intact.';
+                    pass2Hint.classList.remove('hidden');
+                }
             } else {
                 if (subEl) subEl.textContent = 'Enter your 2FA Second Security Password to unlock your Group Hub.';
                 if (labelEl) labelEl.textContent = '2FA SECOND SECURITY PASSWORD';
+                if (pass2Input) { pass2Input.minLength = 4; pass2Input.setAttribute('autocomplete', 'current-password'); }
+                if (pass2Hint) { pass2Hint.classList.add('hidden'); pass2Hint.textContent = ''; }
             }
 
-            const pass2Input = document.getElementById('onboarding-2fa-password-input');
             if (pass2Input) {
                 pass2Input.value = '';
                 pass2Input.focus();
@@ -424,7 +643,7 @@ async function submitOperatorAuthStep2(event) {
     const errBox = document.getElementById('onboarding-error');
     const btn = document.getElementById('btn-verify-2fa');
 
-    const secondPassword = String(pass2Input?.value || '').trim();
+    const secondPassword = String(pass2Input?.value || '');
     if (!hubState.pendingChallengeToken) {
         cancel2FAStep();
         return;
@@ -469,6 +688,9 @@ async function submitOperatorAuthStep2(event) {
                 data.token,
                 '2FA Verified // Group ' + data.user.group_id + ' (@' + data.user.username + ')'
             );
+        } else if (errBox) {
+            errBox.textContent = data?.error || 'Unexpected auth response. Please retry.';
+            errBox.classList.remove('hidden');
         }
     } catch {
         if (errBox) {
@@ -484,23 +706,26 @@ async function finalizeAuthenticatedSession(user, token, toastMessage) {
     hubState.user = user;
     hubState.activeChannel = '#general';
     hubState.replyTarget = null;
-    try {
-        sessionStorage.setItem(SESSION_TOKEN_KEY, token);
-        localStorage.removeItem(SESSION_TOKEN_KEY);
-    } catch {
-        // Ignore
-    }
+    hubState.lastChatSignature = '';
+    const remember = document.getElementById('onboarding-remember-me')?.checked !== false;
+    saveSessionToken(token, remember);
 
     document.getElementById('onboarding-modal')?.classList.add('hidden');
+    applySavedUiPrefs();
     updateUserHeaderBadges();
+    updateOfflineQueueBadge();
     showHubToast(toastMessage);
 
     loadPitLayoutState();
     await refreshGroupRoster();
+    renderPinnedSidebarApps();
+    window.frcUpgrade?.onAuthChange?.(hubState.user);
+    window.teamOps?.onAuthChange?.(hubState.user, hubState.team, hubState.roster);
     await Promise.all([
         loadScoutingLogs(),
         loadChannelMessages(false),
-        loadCaptainAndPublicFeeds(false)
+        loadCaptainAndPublicFeeds(false),
+        loadDashboardInstalledApps()
     ]);
     renderPitWidgets();
     await flushOfflineQueue(true);
@@ -522,6 +747,11 @@ function switchHubTab(tab) {
         tab = getAiMode() === 'messaging' ? 'chat' : 'dashboard';
     }
     hubState.activeTab = tab;
+    if (tab !== 'pitlayout' && hubState.pit.kiosk) {
+        hubState.pit.kiosk = false;
+        document.body.classList.remove('pit-kiosk-active');
+        document.getElementById('pit-kiosk-exit-bar')?.classList.add('hidden');
+    }
 
     ALL_HUB_TABS.forEach((key) => {
         const active = key === tab;
@@ -558,6 +788,7 @@ function switchHubTab(tab) {
         loadTeamCodeFiles(false);
     } else if (tab === 'widgets') {
         renderWidgetsGrid();
+        if (hubState.user) syncSharedTeamWidgets(false);
     } else if (tab === 'agent') {
         loadAgentStatus(false);
     } else if (tab === 'calendar') {
@@ -569,6 +800,9 @@ function switchHubTab(tab) {
     }
     if (window.frcUpgrade && typeof window.frcUpgrade.onTabSwitch === 'function') {
         window.frcUpgrade.onTabSwitch(tab);
+    }
+    if (window.teamOps && typeof window.teamOps.onTabSwitch === 'function') {
+        window.teamOps.onTabSwitch(tab);
     }
 }
 
@@ -610,6 +844,10 @@ function refreshActiveTabData() {
         loadAppStoreListings(true);
     } else if (hubState.activeTab === 'settings') {
         loadTeamSettings(true);
+        window.frcUpgrade?.onRefresh?.('settings');
+        window.teamOps?.onRefresh?.('settings');
+    } else if (hubState.activeTab === 'tasks' || hubState.activeTab === 'attendance' || hubState.activeTab === 'inventory') {
+        window.teamOps?.onRefresh?.(hubState.activeTab);
     } else {
         loadScoutingLogs();
     }
@@ -688,6 +926,10 @@ function setScoutOutcome(outcome) {
 }
 
 function resetScoutForm() {
+    hubState.editingScoutId = null;
+    document.getElementById('scout-edit-banner')?.classList.add('hidden');
+    const sBtn = document.getElementById('btn-submit-scout');
+    if (sBtn) sBtn.textContent = 'Transmit Match to D1 →';
     hubState.scout = {
         autoLeave: false,
         autoPark: false,
@@ -754,38 +996,40 @@ function enqueueOfflineScoutEntry(payload) {
 }
 
 async function flushOfflineQueue(silent = false) {
+    if (hubState.isFlushingScoutingQueue) return;
     const queue = getOfflineQueue();
     if (!queue.length) {
         updateOfflineQueueBadge();
         return;
     }
-
-    const remaining = [];
+    hubState.isFlushingScoutingQueue = true;
+    const removeUuids = new Set();
     let syncedCount = 0;
-
-    for (const item of queue) {
-        try {
-            const res = await fetch('/api/scouting', {
-                method: 'POST',
-                headers: getAuthHeaders(true),
-                credentials: 'same-origin',
-                body: JSON.stringify(item)
-            });
-            if (res.ok) {
-                syncedCount++;
-            } else if (res.status === 401) {
-                remaining.push(item);
-            } else if (res.status >= 400 && res.status < 500) {
-                // Drop invalid 4xx payload
-            } else {
-                remaining.push(item);
-            }
-        } catch {
-            remaining.push(item);
+    let droppedCount = 0;
+    try {
+        for (const item of queue) {
+            try {
+                const res = await fetch('/api/scouting', {
+                    method: 'POST',
+                    headers: getAuthHeaders(true),
+                    credentials: 'same-origin',
+                    body: JSON.stringify(item)
+                });
+                if (res.ok) {
+                    syncedCount++;
+                    removeUuids.add(item.client_uuid);
+                } else if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
+                    droppedCount++;
+                    removeUuids.add(item.client_uuid);
+                }
+            } catch { /* retry later */ }
         }
+    } finally {
+        hubState.isFlushingScoutingQueue = false;
     }
-
-    saveOfflineQueue(remaining);
+    const latest = getOfflineQueue().filter((q) => !removeUuids.has(q.client_uuid));
+    saveOfflineQueue(latest);
+    if (droppedCount > 0) showHubToast(droppedCount + ' invalid queued match(es) were dropped.', true);
     if (syncedCount > 0) {
         updateNetworkStatusUI(true);
         if (!silent) showHubToast('Flushed ' + syncedCount + ' queued match(es) to D1!');
@@ -832,33 +1076,48 @@ async function submitScoutingLog() {
 
     const btn = document.getElementById('btn-submit-scout');
     if (btn) btn.disabled = true;
+    const isEdit = Boolean(hubState.editingScoutId);
+    if (isEdit) payload.id = hubState.editingScoutId;
 
     try {
         const res = await fetch('/api/scouting', {
-            method: 'POST',
+            method: isEdit ? 'PUT' : 'POST',
             headers: getAuthHeaders(true),
             credentials: 'same-origin',
             body: JSON.stringify(payload)
         });
 
         if (res.status === 401) {
-            logoutOperatorSession();
-            showHubToast('Session expired — please sign in again', true);
+            logoutOperatorSession(true);
             return;
         }
+        const ct = res.headers.get('content-type') || '';
+        const data = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
 
+        if (res.status >= 400 && res.status < 500) {
+            showHubToast(data.error || ('Validation error (HTTP ' + res.status + ')'), true);
+            return;
+        }
         if (!res.ok) {
             throw new Error('HTTP ' + res.status);
         }
 
         updateNetworkStatusUI(true);
-        showHubToast('Match #' + payload.match_number + ' (Team ' + payload.team_number + ') saved to Group D1');
+        showHubToast(isEdit
+            ? ('Updated Match #' + payload.match_number + ' (Team ' + payload.team_number + ')')
+            : ('Match #' + payload.match_number + ' (Team ' + payload.team_number + ') saved to Group D1'));
 
-        const matchInput = document.getElementById('scout-match-number');
-        if (matchInput) matchInput.value = String(payload.match_number + 1);
+        if (!isEdit) {
+            const matchInput = document.getElementById('scout-match-number');
+            if (matchInput) matchInput.value = String(payload.match_number + 1);
+        }
         resetScoutForm();
         await loadScoutingLogs();
     } catch {
+        if (isEdit) {
+            showHubToast('Network error updating scouting log. Try again online.', true);
+            return;
+        }
         enqueueOfflineScoutEntry(payload);
         const matchInput = document.getElementById('scout-match-number');
         if (matchInput) matchInput.value = String(payload.match_number + 1);
@@ -903,6 +1162,31 @@ async function loadScoutingLogs() {
             return;
         }
 
+        const lbEl = document.getElementById('scout-leaderboard-bar');
+        if (lbEl) {
+            const byTeam = new Map();
+            for (const r of logs) {
+                const k = String(r.team_number);
+                const cur = byTeam.get(k) || { team: k, sum: 0, count: 0, wins: 0 };
+                cur.sum += Number(r.total_points || 0);
+                cur.count++;
+                if (r.outcome === 'WIN') cur.wins++;
+                byTeam.set(k, cur);
+            }
+            const top = Array.from(byTeam.values()).sort((a, b) => (b.sum / b.count) - (a.sum / a.count)).slice(0, 3);
+            if (top.length) {
+                lbEl.innerHTML = '<div class="text-[10px] text-emerald-300/75 uppercase">Top Avg Score</div><div class="flex flex-wrap gap-2">' +
+                    top.map((t, i) => '<span class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-white">#' + (i + 1) + ' Team ' + escapeHtml(t.team) + ': <strong class="neon-text">' + (t.sum / t.count).toFixed(1) + '</strong> avg (' + t.wins + 'W/' + t.count + ')</span>').join('') +
+                    '</div>';
+                lbEl.classList.remove('hidden');
+            } else {
+                lbEl.classList.add('hidden');
+            }
+        }
+
+        const isLeader = hubState.user && ['CAPTAIN', 'ADMIN'].includes(hubState.user.role);
+        const myId = Number(hubState.user?.id || 0);
+
         listEl.innerHTML = logs.map((row) => {
             const outcomeColor = row.outcome === 'WIN'
                 ? 'text-emerald-400'
@@ -910,6 +1194,8 @@ async function loadScoutingLogs() {
                     ? 'text-rose-400'
                     : 'text-amber-300';
             const totalTips = Number(row.auto_hive_tips || 0) + Number(row.tele_hive_tips || 0);
+            const canMod = isLeader || (row.scouted_by_user_id && Number(row.scouted_by_user_id) === myId) ||
+                String(row.scouted_by || '').toLowerCase() === String(hubState.user?.username || '').toLowerCase();
             return '<div class="glass-well p-3 space-y-1.5 font-mono-tech text-xs">' +
                 '<div class="flex items-center justify-between gap-2">' +
                     '<div class="truncate">' +
@@ -923,15 +1209,77 @@ async function loadScoutingLogs() {
                         '<span class="font-extrabold text-white">' + escapeHtml(row.total_points) + ' PTS</span>' +
                     '</div>' +
                 '</div>' +
-                '<div class="flex items-center justify-between text-[10px] text-emerald-300/65">' +
+                '<div class="flex items-center justify-between gap-2 text-[10px] text-emerald-300/65">' +
                     '<span>Tips: ' + totalTips + ' &bull; @' + escapeHtml(row.scouted_by) + '</span>' +
-                    '<span class="truncate max-w-[160px]">' + escapeHtml(row.notes || '') + '</span>' +
+                    '<div class="flex items-center gap-1.5">' +
+                        (row.notes ? '<span class="truncate max-w-[110px]">' + escapeHtml(row.notes) + '</span>' : '') +
+                        (canMod ? '<button type="button" onclick="editScoutingLog(' + Number(row.id) + ')" class="btn-glass px-1.5 py-0.5 text-[9px]">Edit</button><button type="button" onclick="deleteScoutingLog(' + Number(row.id) + ')" class="btn-glass px-1.5 py-0.5 text-[9px] text-rose-300">Del</button>' : '') +
+                    '</div>' +
                 '</div>' +
             '</div>';
         }).join('');
     } catch {
         updateNetworkStatusUI(false);
     }
+}
+
+function editScoutingLog(id) {
+    const row = (hubState.cachedScoutingLogs || []).find((r) => Number(r.id) === Number(id));
+    if (!row) return;
+    hubState.editingScoutId = row.id;
+    document.getElementById('scout-team-number').value = String(row.team_number || '');
+    document.getElementById('scout-team-name').value = row.team_name || '';
+    document.getElementById('scout-match-number').value = String(row.match_number || 1);
+    document.getElementById('scout-alliance').value = row.alliance || 'RED 1';
+    document.getElementById('scout-notes').value = row.notes || '';
+    hubState.scout = {
+        autoLeave: Boolean(row.auto_leave),
+        autoPark: Boolean(row.auto_park),
+        autoHiveTips: Number(row.auto_hive_tips || 0),
+        autoCells: Number(row.auto_cells || 0),
+        teleHiveTips: Number(row.tele_hive_tips || 0),
+        teleCells: Number(row.tele_cells || 0),
+        teleGarden: Number(row.tele_garden || 0),
+        endFlowers: Number(row.end_flowers || 0),
+        endNectar: Number(row.end_nectar || 0),
+        endPark: Boolean(row.end_park),
+        outcome: row.outcome || 'WIN'
+    };
+    const banner = document.getElementById('scout-edit-banner');
+    const lbl = document.getElementById('scout-edit-label');
+    if (lbl) lbl.textContent = 'Editing Match #' + row.match_number + ' (Team #' + row.team_number + ')';
+    banner?.classList.remove('hidden');
+    const sBtn = document.getElementById('btn-submit-scout');
+    if (sBtn) sBtn.textContent = 'Update Match Log →';
+    renderScoutControls();
+    document.getElementById('scout-team-number')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+async function deleteScoutingLog(id) {
+    const okConfirm = await openHubConfirmModal({
+        title: 'Delete Scouting Log',
+        message: 'Permanently remove this match scouting record?',
+        confirmLabel: 'Delete',
+        danger: true
+    });
+    if (!okConfirm) return;
+    const { ok, data } = await infinityApiFetch('/api/scouting?id=' + encodeURIComponent(id), { method: 'DELETE' });
+    if (!ok) {
+        showHubToast(data?.error || 'Could not delete scouting log', true);
+        return;
+    }
+    showHubToast('Scouting log deleted');
+    await loadScoutingLogs();
+}
+
+function exportScoutingCsv() {
+    const logs = hubState.cachedScoutingLogs || [];
+    if (!logs.length) { showHubToast('No scouting logs to export.', true); return; }
+    const rows = [['ID', 'Team #', 'Team Name', 'Match', 'Alliance', 'Auto Leave', 'Auto Park', 'Auto Hive', 'Auto Cells', 'Tele Hive', 'Tele Cells', 'Tele Garden', 'End Flowers', 'End Nectar', 'End Park', 'Outcome', 'Total Pts', 'Scouted By', 'Notes'].map(csvCell).join(',')];
+    for (const r of logs) {
+        rows.push([r.id, r.team_number, r.team_name, r.match_number, r.alliance, r.auto_leave, r.auto_park, r.auto_hive_tips, r.auto_cells, r.tele_hive_tips, r.tele_cells, r.tele_garden, r.end_flowers, r.end_nectar, r.end_park, r.outcome, r.total_points, r.scouted_by, r.notes].map(csvCell).join(','));
+    }
+    downloadBlobFile(new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' }), 'scouting-' + (hubState.user?.group_id || 'team') + '.csv');
 }
 
 // ----------------------------------------------------------------------------
@@ -961,6 +1309,7 @@ function initFieldCanvas() {
 
         canvas.addEventListener('pointerdown', (e) => {
             e.preventDefault();
+            try { canvas.setPointerCapture(e.pointerId); } catch {}
             const pt = getNormCoords(e.clientX, e.clientY);
             if (hubState.field.tool === 'pin') {
                 hubState.field.waypoints.push({ x: pt.x, y: pt.y });
@@ -1032,6 +1381,14 @@ function clearFieldCanvas() {
     hubState.field.waypoints = [];
     hubState.field.activeStroke = null;
     renderFieldCanvas();
+}
+
+function downloadFieldMapPng() {
+    const canvas = document.getElementById('field-strategy-canvas');
+    if (!canvas) return;
+    canvas.toBlob((blob) => {
+        if (blob) downloadBlobFile(blob, 'field-playbook-' + (hubState.user?.group_id || 'team') + '.png');
+    }, 'image/png');
 }
 
 function loadFieldPreset(presetName) {
@@ -1278,7 +1635,7 @@ async function postFieldStrategyToChat() {
             return;
         }
         showHubToast('Playbook note sent to #drive-team!');
-        hubState.activeChannel = '#drive-team';
+        selectChatChannel('#drive-team');
         switchHubTab('chat');
     } catch {
         showHubToast('Network error sending play note', true);
@@ -1413,7 +1770,7 @@ async function fetchFtcScoutData(event) {
                             escapeHtml(locationStr) + rookiePart +
                         '</div>' +
                     '</div>' +
-                    '<button type="button" onclick="applyFtcScoutTeamToScoutingForm(\'' + escapeHtml(data.teamNumber) + '\', \'' + safeNameAttr + '\')" class="btn-neon px-3 py-2 text-xs">' +
+                    '<button type="button" data-scout-team-num="' + escapeHtml(data.teamNumber) + '" data-scout-team-name="' + escapeHtml(teamName) + '" class="btn-neon px-3 py-2 text-xs ftcscout-scout-btn">' +
                         'Scout Team &rarr;' +
                     '</button>' +
                 '</div>' +
@@ -1460,6 +1817,12 @@ async function fetchFtcScoutData(event) {
     }
 }
 
+document.addEventListener('click', (ev) => {
+    const btn = ev.target.closest?.('.ftcscout-scout-btn');
+    if (!btn) return;
+    applyFtcScoutTeamToScoutingForm(btn.getAttribute('data-scout-team-num') || '', btn.getAttribute('data-scout-team-name') || '');
+});
+
 // ----------------------------------------------------------------------------
 // 6. SPECIALIZED GROUP CHAT (POLLS, REPLIES, PINS, REACTIONS, SEARCH, DELETE)
 // ----------------------------------------------------------------------------
@@ -1468,15 +1831,40 @@ function renderChannelSidebar(channels) {
     if (!listEl || !Array.isArray(channels) || !channels.length) return;
 
     hubState.channels = channels;
+    const isLeader = hubState.user && ['CAPTAIN', 'ADMIN'].includes(hubState.user.role);
     listEl.innerHTML = channels.map((ch) => {
         const active = ch.name === hubState.activeChannel;
         const safeCh = escapeHtml(ch.name);
-        return '<button type="button" onclick="selectChatChannel(\'' + safeCh + '\')" data-channel="' + safeCh + '" class="channel-btn btn-glass ' + (active ? 'btn-glass-active ' : '') + 'whitespace-nowrap lg:w-full justify-between px-3 py-2 text-xs">' +
-            '<span class="truncate">' + safeCh + '</span>' +
-            '<span class="text-[10px] text-emerald-300/70 flex-shrink-0 ml-2">' + escapeHtml(ch.description || 'GROUP') + '</span>' +
-        '</button>';
+        const delBtn = isLeader && ch.is_default === false
+            ? '<button type="button" data-del-channel="' + safeCh + '" onclick="event.stopPropagation(); deleteCustomChannel(this.getAttribute(\'data-del-channel\'))" class="text-rose-300/80 hover:text-rose-200 px-1 text-xs" title="Delete custom channel">&times;</button>'
+            : '';
+        return '<div class="flex items-center gap-1 lg:w-full">' +
+            '<button type="button" data-channel="' + safeCh + '" onclick="selectChatChannel(this.getAttribute(\'data-channel\'))" class="channel-btn btn-glass flex-1 min-w-0 ' + (active ? 'btn-glass-active ' : '') + 'whitespace-nowrap justify-between px-3 py-2 text-xs">' +
+                '<span class="truncate">' + safeCh + '</span>' +
+                '<span class="text-[10px] text-emerald-300/70 flex-shrink-0 ml-2">' + escapeHtml(ch.description || 'GROUP') + '</span>' +
+            '</button>' + delBtn +
+        '</div>';
     }).join('');
     if (typeof syncDashboardMsgChannels === 'function') syncDashboardMsgChannels(channels);
+}
+
+async function deleteCustomChannel(channelName) {
+    const okConfirm = await openHubConfirmModal({
+        title: 'Delete Channel',
+        message: 'Delete custom channel ' + channelName + ' and its messages?',
+        confirmLabel: 'Delete',
+        danger: true
+    });
+    if (!okConfirm) return;
+    const { ok, data } = await infinityApiFetch('/api/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete_channel', name: channelName })
+    });
+    if (!ok) { showHubToast(data?.error || 'Could not delete channel', true); return; }
+    if (hubState.activeChannel === channelName) hubState.activeChannel = '#general';
+    showHubToast('Deleted channel ' + channelName);
+    await loadChannelMessages(false);
 }
 
 function selectChatChannel(channel) {
@@ -1599,19 +1987,13 @@ async function submitChatPoll() {
 async function voteChatPoll(messageId, optionIndex) {
     if (!hubState.user) return;
     try {
-        const res = await fetch('/api/messages', {
+        const { ok, data } = await infinityApiFetch('/api/messages', {
             method: 'POST',
-            headers: getAuthHeaders(true),
-            credentials: 'same-origin',
-            body: JSON.stringify({
-                action: 'vote_poll',
-                messageId,
-                optionIndex
-            })
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'vote_poll', messageId, optionIndex })
         });
-        if (res.ok) {
-            await loadChannelMessages(false);
-        }
+        if (!ok) { showHubToast(data?.error || 'Could not record vote', true); return; }
+        await loadChannelMessages(false);
     } catch {
         showHubToast('Could not record vote', true);
     }
@@ -1620,22 +2002,33 @@ async function voteChatPoll(messageId, optionIndex) {
 async function toggleChatReaction(messageId, reactionCode) {
     if (!hubState.user) return;
     try {
-        const res = await fetch('/api/messages', {
+        const { ok, data } = await infinityApiFetch('/api/messages', {
             method: 'POST',
-            headers: getAuthHeaders(true),
-            credentials: 'same-origin',
-            body: JSON.stringify({
-                action: 'toggle_reaction',
-                messageId,
-                reaction: reactionCode
-            })
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'toggle_reaction', messageId, reaction: reactionCode })
         });
-        if (res.ok) {
-            await loadChannelMessages(false);
-        }
+        if (!ok) { showHubToast(data?.error || 'Could not update reaction', true); return; }
+        if (hubState.activeTab === 'feeds') await loadCaptainAndPublicFeeds(false);
+        else await loadChannelMessages(false);
     } catch {
-        // Ignore transient network hiccup
+        showHubToast('Network error updating reaction', true);
     }
+}
+
+function toggleChatPinnedDrawer() {
+    hubState.pinnedDrawerOpen = !hubState.pinnedDrawerOpen;
+    const drawer = document.getElementById('chat-pinned-drawer');
+    if (drawer) drawer.classList.toggle('hidden', !hubState.pinnedDrawerOpen);
+    renderChatPinnedDrawer();
+}
+
+function renderChatPinnedDrawer() {
+    const drawer = document.getElementById('chat-pinned-drawer');
+    if (!drawer || !hubState.pinnedDrawerOpen) return;
+    const pinned = (hubState.cachedMessages || []).filter((m) => Number(m.is_pinned) === 1);
+    drawer.innerHTML = pinned.length
+        ? pinned.map((m) => '<div class="border-b border-white/10 last:border-0 pb-1.5 last:pb-0 text-xs"><strong class="text-amber-300">@' + escapeHtml(m.author_username) + ':</strong> <span class="text-slate-200">' + escapeHtml(m.body) + '</span></div>').join('')
+        : '<div class="text-xs text-slate-400">No pinned messages.</div>';
 }
 
 async function toggleChatPin(messageId) {
@@ -1821,8 +2214,15 @@ function renderCachedChatMessages() {
         const isConfirming = hubState.pendingDeleteMsgId === msgId;
         const isPinned = Number(m.is_pinned) === 1;
 
-        const roleTag = (m.author_role === 'ADMIN' || m.author_role === 'CAPTAIN')
-            ? '<span class="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] text-emerald-300 ml-1">' + escapeHtml(m.author_role) + '</span>'
+        const isAiMsg = /^\[GROQ AI\]/i.test(String(m.body || ''));
+        const roleTag = isAiMsg
+            ? '<span class="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-400/45 text-[9px] text-cyan-200 ml-1">AI</span>'
+            : ((m.author_role === 'ADMIN' || m.author_role === 'CAPTAIN')
+                ? '<span class="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] text-emerald-300 ml-1">' + escapeHtml(m.author_role) + '</span>'
+                : '');
+
+        const editBtn = (isSelf && !m.poll_json && !isAiMsg)
+            ? '<button type="button" onclick="editChatMessagePrompt(' + msgId + ')" class="px-1.5 py-0.5 rounded bg-white/5 border border-white/15 text-slate-200 hover:bg-white/15 text-[10px]">Edit</button>'
             : '';
 
         const pinBtn = canPin
@@ -1848,7 +2248,7 @@ function renderCachedChatMessages() {
         const pollHtml = renderPollCardHtml(msgId, m.poll_json);
         const bodyHtml = m.poll_json
             ? ''
-            : '<p class="text-xs sm:text-sm text-emerald-50 break-words leading-relaxed">' + escapeHtml(m.body) + '</p>';
+            : '<p class="text-xs sm:text-sm text-emerald-50 break-words leading-relaxed">' + escapeHtml(m.body) + (m.edited_at ? ' <span class="text-[9px] text-slate-400 font-mono-tech">(edited)</span>' : '') + '</p>';
 
         return '<div id="msg-row-' + msgId + '" class="p-3 rounded-xl border ' +
             (isPinned ? 'border-amber-400/60 bg-amber-500/10 ' : (isSelf ? 'bg-emerald-500/15 border-emerald-400/40 sm:ml-6 ' : 'bg-black/45 border-emerald-500/20 sm:mr-6 ')) +
@@ -1861,6 +2261,7 @@ function renderCachedChatMessages() {
                 '<div class="flex flex-wrap items-center gap-1.5">' +
                     '<span class="text-emerald-300/50 text-[10px]">' + escapeHtml(timeStr) + '</span>' +
                     replyBtn +
+                    editBtn +
                     pinBtn +
                     delBtn +
                 '</div>' +
@@ -1877,25 +2278,50 @@ function renderCachedChatMessages() {
     }
 }
 
+async function editChatMessagePrompt(messageId) {
+    const msg = (hubState.cachedMessages || []).find((m) => Number(m.id) === Number(messageId));
+    if (!msg) return;
+    const next = await openHubPromptModal({
+        title: 'Edit Message',
+        message: 'Update your message (max 500 characters):',
+        defaultValue: msg.body || '',
+        confirmLabel: 'Save'
+    });
+    if (next === null) return;
+    const cleaned = String(next).trim();
+    if (!cleaned) { showHubToast('Message cannot be empty', true); return; }
+    const { ok, data } = await infinityApiFetch('/api/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'edit_message', messageId: Number(messageId), body: cleaned })
+    });
+    if (!ok) { showHubToast(data?.error || 'Could not edit message', true); return; }
+    hubState.lastChatSignature = '';
+    await loadChannelMessages(false);
+    showHubToast('Message updated');
+}
+
 async function loadChannelMessages(showFeedback = false) {
     const errBanner = document.getElementById('chat-error-banner');
     if (!hubState.user) {
         renderCachedChatMessages();
         return;
     }
+    const seq = ++hubState.chatLoadSeq;
+    const targetCh = hubState.activeChannel;
 
     try {
-        const res = await fetch('/api/messages?scope=group&channel=' + encodeURIComponent(hubState.activeChannel), {
+        const res = await fetch('/api/messages?scope=group&channel=' + encodeURIComponent(targetCh), {
             headers: getAuthHeaders(false),
             credentials: 'same-origin'
         });
         const data = await res.json();
+        if (seq !== hubState.chatLoadSeq || targetCh !== hubState.activeChannel) return;
 
         if (res.status === 401) {
-            logoutOperatorSession();
+            logoutOperatorSession(true);
             return;
         }
-
         if (!res.ok) {
             throw new Error(data.error || data.detail || 'Failed to load messages');
         }
@@ -1907,9 +2333,15 @@ async function loadChannelMessages(showFeedback = false) {
             renderChannelSidebar(data.channels);
         }
 
-        hubState.cachedMessages = Array.isArray(data.messages) ? data.messages : [];
-        if (showFeedback) showHubToast('Synced ' + hubState.cachedMessages.length + ' message(s)');
-        renderCachedChatMessages();
+        const nextMsgs = Array.isArray(data.messages) ? data.messages : [];
+        const sig = targetCh + ':' + nextMsgs.map((m) => [m.id, m.edited_at || '', m.is_pinned, m.reactions_json, m.poll_json].join('.')).join('|');
+        hubState.cachedMessages = nextMsgs;
+        if (showFeedback) showHubToast('Synced ' + nextMsgs.length + ' message(s)');
+        if (sig !== hubState.lastChatSignature || showFeedback) {
+            hubState.lastChatSignature = sig;
+            renderCachedChatMessages();
+            renderChatPinnedDrawer();
+        }
     } catch (err) {
         updateNetworkStatusUI(false);
         if (errBanner) {
@@ -1938,7 +2370,8 @@ async function sendChatMessage(event) {
         group_id: hubState.user.group_id,
         scope: 'group',
         channel: hubState.activeChannel,
-        body
+        body,
+        skip_ai: getAiMode() !== 'ai'
     };
 
     if (hubState.replyTarget) {
@@ -2032,6 +2465,13 @@ async function refreshGroupRoster() {
         const data = await res.json();
         if (res.ok && Array.isArray(data.roster)) {
             hubState.roster = data.roster;
+            if (data.team) hubState.team = data.team;
+            if (data.user && hubState.user) {
+                hubState.user.role = data.user.role;
+                hubState.user.subteam = data.user.subteam || '';
+                hubState.user.title = data.user.title || '';
+                updateUserHeaderBadges();
+            }
             renderGroupRoster();
         }
     } catch {
@@ -2056,17 +2496,26 @@ function renderGroupRoster() {
             dashList.innerHTML = hubState.roster.map((m) => {
                 const bg = avatarColorForUser(m.username);
                 const initials = String(m.username || 'OP').slice(0, 2).toUpperCase();
+                const isInactive = m.is_active === false;
                 const badgeClass = m.role === 'ADMIN'
                     ? 'text-amber-300 border-amber-400/40 bg-amber-500/15'
                     : m.role === 'CAPTAIN'
                         ? 'text-emerald-300 border-emerald-400/40 bg-emerald-500/15'
                         : 'text-slate-300 border-white/15 bg-black/30';
-                return `<div class="glass-well px-3 py-2 flex items-center justify-between gap-2">
+                const pills = [
+                    m.subteam ? `<span class="px-1.5 py-0.5 rounded border border-cyan-400/35 bg-cyan-500/10 text-cyan-200 font-mono-tech text-[9px]">${escapeHtml(m.subteam)}</span>` : '',
+                    m.title ? `<span class="px-1.5 py-0.5 rounded border border-violet-400/35 bg-violet-500/10 text-violet-200 font-mono-tech text-[9px]">${escapeHtml(m.title)}</span>` : '',
+                    isInactive ? '<span class="px-1.5 py-0.5 rounded border border-rose-400/45 bg-rose-500/15 text-rose-200 font-mono-tech text-[9px] font-bold">INACTIVE</span>' : ''
+                ].filter(Boolean).join('');
+                return `<div class="glass-well px-3 py-2 flex items-center justify-between gap-2 ${isInactive ? 'opacity-60' : ''}">
                     <div class="flex items-center gap-2.5 min-w-0">
-                        <span class="discord-avatar" style="background:${bg};width:30px;height:30px;font-size:0.65rem">${escapeHtml(initials)}</span>
-                        <span class="font-mono-tech text-xs font-bold text-white truncate">@${escapeHtml(m.username)}</span>
+                        <span class="discord-avatar flex-shrink-0" style="background:${bg};width:30px;height:30px;font-size:0.65rem">${escapeHtml(initials)}</span>
+                        <div class="min-w-0">
+                            <div class="font-mono-tech text-xs font-bold text-white truncate">@${escapeHtml(m.username)}</div>
+                            ${pills ? `<div class="flex flex-wrap gap-1 mt-0.5">${pills}</div>` : ''}
+                        </div>
                     </div>
-                    <span class="px-2 py-0.5 rounded border font-mono-tech text-[10px] font-bold ${badgeClass}">${escapeHtml(m.role)}</span>
+                    <span class="px-2 py-0.5 rounded border font-mono-tech text-[10px] font-bold flex-shrink-0 ${badgeClass}">${escapeHtml(m.role)}</span>
                 </div>`;
             }).join('');
         }
@@ -2076,6 +2525,7 @@ function renderGroupRoster() {
     if (!listEl) return;
 
     const isAdmin = hubState.user && hubState.user.role === 'ADMIN';
+    const isCaptain = hubState.user && hubState.user.role === 'CAPTAIN';
     if (!hubState.roster.length) {
         listEl.innerHTML = '<div class="glass-well p-3 text-center font-mono-tech text-xs text-emerald-300/60">' +
             'No operators found in your group roster.' +
@@ -2084,28 +2534,49 @@ function renderGroupRoster() {
     }
 
     listEl.innerHTML = hubState.roster.map((member) => {
+        const isInactive = member.is_active === false;
+        const isSelf = Number(member.id) === Number(hubState.user?.id) || member.username === hubState.user?.username;
         const roleBadgeClass = member.role === 'ADMIN'
             ? 'text-amber-300 border-amber-400/50 bg-amber-500/15'
             : member.role === 'CAPTAIN'
                 ? 'neon-text border-emerald-400/50 bg-emerald-500/20'
                 : 'text-emerald-200/75 border-emerald-500/25 bg-black/40';
+        const subPill = member.subteam ? '<span class="px-1.5 py-0.5 rounded border border-cyan-400/35 bg-cyan-500/10 text-cyan-200 text-[9px]">' + escapeHtml(member.subteam) + '</span>' : '';
+        const titlePill = member.title ? '<span class="px-1.5 py-0.5 rounded border border-violet-400/35 bg-violet-500/10 text-violet-200 text-[9px]">' + escapeHtml(member.title) + '</span>' : '';
+        const inactivePill = isInactive ? '<span class="px-1.5 py-0.5 rounded border border-rose-400/45 bg-rose-500/15 text-rose-200 text-[9px] font-bold">INACTIVE</span>' : '';
 
-        let actionBtn = '';
-        if (isAdmin && member.username !== hubState.user.username) {
+        const btns = [];
+        if (isAdmin || isCaptain) {
+            btns.push('<button type="button" onclick="editMemberProfile(' + Number(member.id) + ')" class="btn-glass px-2 py-1 text-[10px] text-cyan-200 border-cyan-400/35">Profile</button>');
+        }
+        if (isAdmin && !isSelf) {
             const safeUser = escapeHtml(member.username).replace(/'/g, '&#39;');
-            if (member.role === 'ADMIN') {
-                actionBtn = '<button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'MEMBER\')" class="btn-glass px-2.5 py-1 text-[10px] text-rose-300 border-rose-400/40">Demote</button>';
-            } else if (member.role === 'CAPTAIN') {
-                actionBtn = '<div class="flex gap-1.5"><button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'ADMIN\')" class="btn-glass px-2 py-1 text-[10px] text-amber-300 border-amber-400/40">Make Admin</button><button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'MEMBER\')" class="btn-glass px-2 py-1 text-[10px] text-rose-300 border-rose-400/40">Demote</button></div>';
+            if (!isInactive) {
+                if (member.role === 'ADMIN') {
+                    btns.push('<button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'MEMBER\')" class="btn-glass px-2 py-1 text-[10px] text-rose-300 border-rose-400/40">Demote</button>');
+                } else if (member.role === 'CAPTAIN') {
+                    btns.push('<button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'ADMIN\')" class="btn-glass px-2 py-1 text-[10px] text-amber-300 border-amber-400/40">Make Admin</button>');
+                    btns.push('<button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'MEMBER\')" class="btn-glass px-2 py-1 text-[10px] text-rose-300 border-rose-400/40">Demote</button>');
+                } else {
+                    btns.push('<button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'CAPTAIN\')" class="btn-neon px-2 py-1 text-[10px]">Make Captain</button>');
+                    btns.push('<button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'ADMIN\')" class="btn-glass px-2 py-1 text-[10px] text-amber-300 border-amber-400/40">Make Admin</button>');
+                }
+            }
+            btns.push('<button type="button" onclick="resetMember2FA(' + Number(member.id) + ')" class="btn-glass px-2 py-1 text-[10px] text-amber-200 border-amber-400/35">Reset 2FA</button>');
+            if (isInactive) {
+                btns.push('<button type="button" onclick="toggleMemberActive(' + Number(member.id) + ', true)" class="btn-neon px-2 py-1 text-[10px]">Reactivate</button>');
             } else {
-                actionBtn = '<div class="flex gap-1.5"><button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'CAPTAIN\')" class="btn-neon px-2 py-1 text-[10px]">Make Captain</button><button type="button" onclick="promoteOrDemoteOperator(\'' + safeUser + '\', \'ADMIN\')" class="btn-glass px-2 py-1 text-[10px] text-amber-300 border-amber-400/40">Make Admin</button></div>';
+                btns.push('<button type="button" onclick="toggleMemberActive(' + Number(member.id) + ', false)" class="btn-glass px-2 py-1 text-[10px] text-rose-300 border-rose-500/40">Deactivate</button>');
             }
         }
 
-        return '<div class="glass-well px-3 py-2 flex items-center justify-between gap-2 font-mono-tech text-xs">' +
-            '<div class="flex items-center gap-2 min-w-0">' +
+        const actionBtn = btns.length ? '<div class="flex flex-wrap justify-end gap-1.5">' + btns.join('') + '</div>' : '';
+
+        return '<div class="glass-well px-3 py-2 flex flex-wrap items-center justify-between gap-2 font-mono-tech text-xs ' + (isInactive ? 'opacity-65' : '') + '">' +
+            '<div class="flex flex-wrap items-center gap-1.5 min-w-0">' +
                 '<span class="font-bold text-white truncate">@' + escapeHtml(member.username) + '</span>' +
                 '<span class="px-2 py-0.5 rounded border text-[10px] font-bold ' + roleBadgeClass + '">' + escapeHtml(member.role) + '</span>' +
+                subPill + titlePill + inactivePill +
             '</div>' +
             actionBtn +
         '</div>';
@@ -2114,6 +2585,13 @@ function renderGroupRoster() {
 
 async function promoteOrDemoteOperator(targetUsername, newRole) {
     if (!hubState.user || hubState.user.role !== 'ADMIN') return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Change Operator Role',
+        message: 'Update @' + targetUsername + ' to ' + newRole + '?',
+        confirmLabel: 'Update Role',
+        danger: newRole === 'MEMBER'
+    });
+    if (!okConfirm) return;
     try {
         const res = await fetch('/api/me', {
             method: 'POST',
@@ -2139,6 +2617,102 @@ async function promoteOrDemoteOperator(targetUsername, newRole) {
         showHubToast('Network error updating operator role', true);
     }
 }
+
+async function editMemberProfile(memberId) {
+    const member = hubState.roster.find((m) => Number(m.id) === Number(memberId));
+    if (!member) return;
+    const subteam = await openHubPromptModal({
+        title: 'Edit Subteam — @' + member.username,
+        message: 'Assign subteam (leave blank to clear):',
+        defaultValue: member.subteam || '',
+        placeholder: 'Mechanical, Programming, Drive, Outreach...',
+        confirmLabel: 'Next'
+    });
+    if (subteam === null) return;
+    const title = await openHubPromptModal({
+        title: 'Edit Title — @' + member.username,
+        message: 'Assign role title or badge (leave blank to clear):',
+        defaultValue: member.title || '',
+        placeholder: 'Lead Programmer, Pit Boss, Scout Lead...',
+        confirmLabel: 'Save Profile'
+    });
+    if (title === null) return;
+    const { ok, data } = await infinityApiFetch('/api/me', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            step: 'set_member_profile',
+            targetUserId: Number(memberId),
+            subteam: subteam.trim(),
+            title: title.trim()
+        })
+    });
+    if (!ok) {
+        showHubToast(data?.error || 'Could not update member profile', true);
+        return;
+    }
+    if (Array.isArray(data?.roster)) {
+        hubState.roster = data.roster;
+        renderGroupRoster();
+    }
+    showHubToast('Updated profile for @' + member.username);
+}
+
+async function resetMember2FA(memberId) {
+    const member = hubState.roster.find((m) => Number(m.id) === Number(memberId));
+    if (!member) return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Reset Member 2FA',
+        message: 'Clear 2FA and revoke active sessions for @' + member.username + '? They will be prompted to enroll a new 2FA password on next sign-in.',
+        confirmLabel: 'Reset 2FA',
+        danger: true
+    });
+    if (!okConfirm) return;
+    const { ok, data } = await infinityApiFetch('/api/me', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ step: 'reset_member_2fa', targetUserId: Number(memberId) })
+    });
+    if (!ok) {
+        showHubToast(data?.error || 'Could not reset member 2FA', true);
+        return;
+    }
+    showHubToast(data?.message || ('Reset 2FA for @' + member.username));
+}
+
+async function toggleMemberActive(memberId, reactivate) {
+    const member = hubState.roster.find((m) => Number(m.id) === Number(memberId));
+    if (!member) return;
+    const okConfirm = await openHubConfirmModal({
+        title: reactivate ? 'Reactivate Member' : 'Deactivate Member',
+        message: reactivate
+            ? 'Allow @' + member.username + ' to sign in again?'
+            : 'Deactivate @' + member.username + ' and revoke their active sessions? Their past messages and logs stay preserved.',
+        confirmLabel: reactivate ? 'Reactivate' : 'Deactivate',
+        danger: !reactivate
+    });
+    if (!okConfirm) return;
+    const { ok, data } = await infinityApiFetch('/api/me', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            step: reactivate ? 'reactivate_member' : 'deactivate_member',
+            targetUserId: Number(memberId)
+        })
+    });
+    if (!ok) {
+        showHubToast(data?.error || 'Could not update member status', true);
+        return;
+    }
+    if (Array.isArray(data?.roster)) {
+        hubState.roster = data.roster;
+        renderGroupRoster();
+    }
+    showHubToast((reactivate ? 'Reactivated @' : 'Deactivated @') + member.username);
+}
+window.editMemberProfile = editMemberProfile;
+window.resetMember2FA = resetMember2FA;
+window.toggleMemberActive = toggleMemberActive;
 
 async function loadCaptainAndPublicFeeds(showFeedback = false) {
     if (!hubState.user) return;
@@ -2349,10 +2923,10 @@ function loadPitLayoutState() {
     try {
         const rawState = localStorage.getItem(getPitStateStorageKey());
         const parsedState = rawState ? JSON.parse(rawState) : null;
-        hubState.pit.batteries = Array.isArray(parsedState?.batteries) && parsedState.batteries.length
+        hubState.pit.batteries = Array.isArray(parsedState?.batteries)
             ? parsedState.batteries
             : JSON.parse(JSON.stringify(DEFAULT_PIT_BATTERIES));
-        hubState.pit.checklist = Array.isArray(parsedState?.checklist) && parsedState.checklist.length
+        hubState.pit.checklist = Array.isArray(parsedState?.checklist)
             ? parsedState.checklist
             : JSON.parse(JSON.stringify(DEFAULT_PIT_CHECKLIST));
     } catch {
@@ -2439,8 +3013,7 @@ function pitTimerAction(action) {
         hubState.pit.timerInterval = setInterval(() => {
             if (hubState.pit.timerSeconds > 0) {
                 hubState.pit.timerSeconds--;
-                const disp = document.getElementById('pit-timer-display');
-                if (disp) disp.textContent = formatCountdownMMSS(hubState.pit.timerSeconds);
+                document.querySelectorAll('.pit-timer-display').forEach((disp) => { disp.textContent = formatCountdownMMSS(hubState.pit.timerSeconds); });
             } else {
                 pitTimerAction('pause');
                 showHubToast('MATCH TIME EXPIRED // QUEUE UP!', true);
@@ -2491,10 +3064,42 @@ function resetPitChecklist() {
     renderPitWidgets();
 }
 
+async function addPitBattery() {
+    const nextNum = String(hubState.pit.batteries.length + 1).padStart(2, '0');
+    const id = await openHubPromptModal({
+        title: 'Add Battery Pack',
+        message: 'Enter battery label:',
+        defaultValue: 'BAT-' + nextNum,
+        placeholder: 'BAT-05',
+        confirmLabel: 'Add Battery'
+    });
+    if (!id || !id.trim()) return;
+    hubState.pit.batteries.push({ id: id.trim().slice(0, 20), volts: '13.4V', status: 'CHARGED' });
+    savePitLayoutState();
+    renderPitWidgets();
+    showHubToast('Added battery ' + id.trim());
+}
+
+async function addPitCheckItem() {
+    const text = await openHubPromptModal({
+        title: 'Add Pre-Match Check',
+        message: 'Describe the inspection item:',
+        placeholder: 'Check intake belts and sensor cable...',
+        confirmLabel: 'Add Check'
+    });
+    if (!text || !text.trim()) return;
+    hubState.pit.checklist.push({ text: text.trim().slice(0, 120), done: false });
+    savePitLayoutState();
+    renderPitWidgets();
+    showHubToast('Added checklist item');
+}
+window.addPitBattery = addPitBattery;
+window.addPitCheckItem = addPitCheckItem;
+
 function renderPitWidgetBody(type) {
     if (type === 'timer') {
         return '<div class="space-y-3 text-center font-mono-tech">' +
-            '<div id="pit-timer-display" class="text-4xl sm:text-5xl font-extrabold neon-text tracking-wider py-2">' +
+            '<div class="pit-timer-display text-4xl sm:text-5xl font-extrabold neon-text tracking-wider py-2">' +
                 formatCountdownMMSS(hubState.pit.timerSeconds) +
             '</div>' +
             '<div class="flex flex-wrap items-center justify-center gap-2 text-xs">' +
@@ -2520,7 +3125,10 @@ function renderPitWidgetBody(type) {
             '</button>';
         }).join('');
         return '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">' + rows + '</div>' +
-            '<div class="font-mono-tech text-[10px] text-emerald-300/60 pt-1">Tap any battery pack to cycle pit charge status.</div>';
+            '<div class="flex flex-wrap items-center justify-between gap-2 pt-1">' +
+                '<span class="font-mono-tech text-[10px] text-emerald-300/60">Tap any battery pack to cycle pit charge status.</span>' +
+                '<button type="button" onclick="addPitBattery()" class="btn-glass px-2.5 py-1 text-[10px]">+ Battery</button>' +
+            '</div>';
     }
 
     if (type === 'checklist') {
@@ -2534,7 +3142,8 @@ function renderPitWidgetBody(type) {
             '</button>';
         }).join('');
         return '<div class="space-y-2">' + itemsHtml + '</div>' +
-            '<div class="flex justify-end pt-1">' +
+            '<div class="flex justify-end gap-1.5 pt-1">' +
+                '<button type="button" onclick="addPitCheckItem()" class="btn-glass px-2.5 py-1 text-[10px]">+ Check</button>' +
                 '<button type="button" onclick="resetPitChecklist()" class="btn-glass px-2.5 py-1 text-[10px]">Reset Checklist</button>' +
             '</div>';
     }
@@ -2779,6 +3388,7 @@ function renderNotebookViewer() {
                     ' (' + escapeHtml(formatLocalTime(entry.updated_at)) + ')</div>' +
             '</div>' +
             '<div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">' +
+                '<button type="button" onclick="printCurrentNotebookDoc()" class="btn-glass px-3 py-1.5 text-xs">Print</button>' +
                 '<button type="button" onclick="startEditNotebookEntry(' + Number(entry.id) + ')" class="btn-neon px-3 py-1.5 text-xs">Edit</button>' +
                 (canPin ? '<button type="button" onclick="togglePinNotebookEntry(' + Number(entry.id) + ')" class="btn-glass px-3 py-1.5 text-xs">' + (entry.is_pinned ? 'Unpin' : 'Pin') + '</button>' : '') +
                 (canDelete ? '<button type="button" onclick="deleteNotebookEntry(' + Number(entry.id) + ')" class="btn-glass px-3 py-1.5 text-xs text-rose-300 border-rose-400/40">Delete</button>' : '') +
@@ -2848,16 +3458,42 @@ function execDocCmd(cmd, value = null) {
     updateNotebookDocStats();
 }
 
+let savedDocRange = null;
+document.addEventListener('selectionchange', () => {
+    const ed = document.getElementById('notebook-doc-editor');
+    const sel = window.getSelection?.();
+    if (ed && sel && sel.rangeCount > 0 && ed.contains(sel.anchorNode)) {
+        savedDocRange = sel.getRangeAt(0).cloneRange();
+    }
+});
+
+function restoreDocSelection() {
+    const ed = document.getElementById('notebook-doc-editor');
+    if (!ed) return;
+    ed.focus();
+    if (savedDocRange) {
+        const sel = window.getSelection?.();
+        try { sel?.removeAllRanges(); sel?.addRange(savedDocRange); } catch {}
+    }
+}
+
 function execDocBlock(tag) {
+    restoreDocSelection();
     execDocCmd('formatBlock', tag);
 }
 
-function insertDocLink() {
-    const url = prompt('Enter URL (https://...):');
+async function insertDocLink() {
+    const url = await openHubPromptModal({
+        title: 'Insert Link',
+        message: 'Enter a valid http:// or https:// URL:',
+        placeholder: 'https://...',
+        confirmLabel: 'Insert'
+    });
     if (!url || !/^https?:\/\//i.test(url.trim())) {
         if (url) showHubToast('Links must start with http:// or https://', true);
         return;
     }
+    restoreDocSelection();
     execDocCmd('createLink', url.trim());
 }
 
@@ -3030,7 +3666,13 @@ async function togglePinNotebookEntry(id) {
 }
 
 async function deleteNotebookEntry(id) {
-    if (!confirm('Delete this notebook entry permanently?')) return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Delete Notebook Entry',
+        message: 'Delete this notebook entry permanently?',
+        confirmLabel: 'Delete',
+        danger: true
+    });
+    if (!okConfirm) return;
     try {
         const res = await fetch('/api/notebooks?id=' + encodeURIComponent(id), {
             method: 'DELETE',
@@ -3250,10 +3892,25 @@ async function createNewPortfolioDeck() {
     }
 }
 
-function selectPortfolioDeck(deckId) {
+async function selectPortfolioDeck(deckId) {
     if (!deckId) return;
+    if (hubState.portfolios.dirty && Number(deckId) !== Number(hubState.portfolios.activeDeckId)) {
+        const okSwitch = await openHubConfirmModal({
+            title: 'Unsaved Changes',
+            message: 'Discard unsaved changes to the current slide deck?',
+            confirmLabel: 'Discard & Switch',
+            danger: true
+        });
+        if (!okSwitch) {
+            const sel = document.getElementById('portfolio-deck-select');
+            if (sel) sel.value = String(hubState.portfolios.activeDeckId || '');
+            return;
+        }
+    }
     hubState.portfolios.activeDeckId = Number(deckId);
     hubState.portfolios.activeSlideIdx = 0;
+    hubState.portfolios.undoStack = [];
+    hubState.portfolios.redoStack = [];
     hubState.portfolios.dirty = false;
     renderPortfolioStudio();
 }
@@ -3278,6 +3935,7 @@ function addPortfolioSlide() {
     const deck = getActivePortfolioDeck();
     if (!deck) { createNewPortfolioDeck(); return; }
     if (deck.slides.length >= 50) { showHubToast('Maximum 50 slides per deck.', true); return; }
+    pushPortfolioUndo();
     const next = defaultPortfolioSlide('title-body');
     deck.slides.splice(hubState.portfolios.activeSlideIdx + 1, 0, next);
     hubState.portfolios.activeSlideIdx++;
@@ -3289,6 +3947,7 @@ function duplicatePortfolioSlide() {
     const deck = getActivePortfolioDeck();
     const slide = getActivePortfolioSlide();
     if (!deck || !slide || deck.slides.length >= 50) return;
+    pushPortfolioUndo();
     const copy = { ...slide, id: 's_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) };
     deck.slides.splice(hubState.portfolios.activeSlideIdx + 1, 0, copy);
     hubState.portfolios.activeSlideIdx++;
@@ -3302,6 +3961,7 @@ function movePortfolioSlide(delta) {
     const i = hubState.portfolios.activeSlideIdx;
     const j = i + delta;
     if (j < 0 || j >= deck.slides.length) return;
+    pushPortfolioUndo();
     [deck.slides[i], deck.slides[j]] = [deck.slides[j], deck.slides[i]];
     hubState.portfolios.activeSlideIdx = j;
     hubState.portfolios.dirty = true;
@@ -3312,6 +3972,7 @@ function deletePortfolioSlide() {
     const deck = getActivePortfolioDeck();
     if (!deck) return;
     if (deck.slides.length <= 1) { showHubToast('A deck needs at least 1 slide.', true); return; }
+    pushPortfolioUndo();
     deck.slides.splice(hubState.portfolios.activeSlideIdx, 1);
     hubState.portfolios.activeSlideIdx = Math.max(0, hubState.portfolios.activeSlideIdx - 1);
     hubState.portfolios.dirty = true;
@@ -3457,15 +4118,38 @@ function addPortfolioTemplateSlide(template) {
     showHubToast('Added template slide: ' + template);
 }
 
+async function handlePortfolioImageUpload(file) {
+    if (!file || !getActivePortfolioSlide()) return;
+    if (!file.type.startsWith('image/')) { showHubToast('Select an image file.', true); return; }
+    try {
+        const imgUrl = URL.createObjectURL(file);
+        const img = new Image();
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = imgUrl; });
+        const maxW = 960;
+        const scale = Math.min(1, maxW / Math.max(1, img.width));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(imgUrl);
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        if (dataUrl.length > 115000) dataUrl = canvas.toDataURL('image/jpeg', 0.55);
+        if (dataUrl.length > 119000) { showHubToast('Image is still too large after compression — use a smaller image or HTTPS link.', true); return; }
+        pushPortfolioUndo();
+        const inp = document.getElementById('slide-image-input');
+        if (inp) inp.value = dataUrl;
+        updateActiveSlideField('imageUrl', dataUrl);
+        showHubToast('Slide image embedded!');
+    } catch {
+        showHubToast('Could not process image file.', true);
+    }
+}
+
 function exportPortfolioJson() {
     const deck = getActivePortfolioDeck();
     if (!deck) { showHubToast('No active deck to export.', true); return; }
     const blob = new Blob([JSON.stringify({ title: deck.title, slides: deck.slides }, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = String(deck.title || 'portfolio').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) + '.json';
-    a.click();
-    URL.revokeObjectURL(a.href);
+    downloadBlobFile(blob, String(deck.title || 'portfolio').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) + '.json');
 }
 
 async function importPortfolioJson(file) {
@@ -3530,7 +4214,14 @@ async function saveCurrentPortfolioDeck() {
 
 async function deleteCurrentPortfolioDeck() {
     const deck = getActivePortfolioDeck();
-    if (!deck || !confirm('Delete portfolio deck "' + deck.title + '" permanently?')) return;
+    if (!deck) return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Delete Portfolio Deck',
+        message: 'Delete portfolio deck "' + deck.title + '" permanently?',
+        confirmLabel: 'Delete',
+        danger: true
+    });
+    if (!okConfirm) return;
     try {
         const res = await fetch('/api/portfolios?id=' + encodeURIComponent(deck.id), {
             method: 'DELETE',
@@ -3571,6 +4262,7 @@ function closePortfolioPresenter() {
     hubState.portfolios.presenterTimer = null;
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
     document.getElementById('portfolio-presenter-modal')?.classList.add('hidden');
+    renderPortfolioStudio();
 }
 
 function togglePresenterFullscreen() {
@@ -3755,7 +4447,14 @@ function editRequisitionItem(id) {
     document.getElementById('req-sku').value = it.sku || '';
     document.getElementById('req-vendor-url').value = it.vendor_url || '';
     document.getElementById('req-subsystem').value = it.subsystem || 'GENERAL';
-    document.getElementById('req-status-select').value = (it.status === 'DRAFT' || it.status === 'REQUESTED') ? it.status : 'REQUESTED';
+    const stSel = document.getElementById('req-status-select');
+    const isLeader = hubState.user && ['CAPTAIN', 'ADMIN'].includes(hubState.user.role);
+    if (stSel) {
+        stSel.value = it.status || 'REQUESTED';
+        Array.from(stSel.options).forEach((o) => {
+            o.disabled = !isLeader && !['DRAFT', 'REQUESTED'].includes(o.value);
+        });
+    }
     document.getElementById('req-qty').value = String(it.quantity || 1);
     document.getElementById('req-unit-price').value = (Number(it.unit_price_cents || 0) / 100).toFixed(2);
     document.getElementById('req-shipping').value = (Number(it.shipping_tax_cents || 0) / 100).toFixed(2);
@@ -3840,7 +4539,13 @@ async function setRequisitionStatus(id, status) {
 }
 
 async function deleteRequisitionItem(id) {
-    if (!confirm('Delete this requisition item permanently?')) return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Delete Requisition',
+        message: 'Delete this requisition item permanently?',
+        confirmLabel: 'Delete',
+        danger: true
+    });
+    if (!okConfirm) return;
     try {
         const res = await fetch('/api/requisitions?id=' + encodeURIComponent(id), {
             method: 'DELETE',
@@ -3862,9 +4567,8 @@ async function deleteRequisitionItem(id) {
 function exportRequisitionsCsv() {
     const items = hubState.requisitions.items || [];
     if (!items.length) { showHubToast('No requisitions to export.', true); return; }
-    const esc = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
     const rows = [
-        ['ID', 'Item', 'Vendor', 'SKU', 'Subsystem', 'Qty', 'Unit Price', 'Shipping/Tax', 'Total', 'Status', 'Requester', 'Approved By', 'Receipt', 'Notes'].map(esc).join(',')
+        ['ID', 'Item', 'Vendor', 'SKU', 'Subsystem', 'Qty', 'Unit Price', 'Shipping/Tax', 'Total', 'Status', 'Requester', 'Approved By', 'Receipt', 'Notes'].map(csvCell).join(',')
     ];
     for (const it of items) {
         rows.push([
@@ -3872,15 +4576,12 @@ function exportRequisitionsCsv() {
             (it.unit_price_cents / 100).toFixed(2), (it.shipping_tax_cents / 100).toFixed(2),
             (it.total_cents / 100).toFixed(2), it.status, it.requester_username,
             it.approved_by_username, it.receipt_ref, it.notes
-        ].map(esc).join(','));
+        ].map(csvCell).join(','));
     }
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'requisitions-' + (hubState.user?.group_id || 'team') + '.csv';
-    a.click();
-    URL.revokeObjectURL(a.href);
+    downloadBlobFile(new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' }), 'requisitions-' + (hubState.user?.group_id || 'team') + '.csv');
 }
+
+function renderRequisitionsTable() { renderRequisitionsUI(); }
 
 function renderRequisitionsUI() {
     const s = hubState.requisitions.summary || {};
@@ -3890,11 +4591,39 @@ function renderRequisitionsUI() {
     set('req-sum-approved', s.approved_cents);
     set('req-sum-received', s.received_cents);
 
+    const budgetBar = document.getElementById('req-budget-bar');
+    const budgetCents = Number(s.budget_cents || hubState.team?.budget_cents || 0);
+    if (budgetBar) {
+        if (budgetCents > 0) {
+            const committed = Number(s.committed_cents || 0);
+            const pct = Math.min(100, Math.round((committed / budgetCents) * 100));
+            const rem = budgetCents - committed;
+            const fill = document.getElementById('req-budget-fill');
+            if (fill) {
+                fill.style.width = pct + '%';
+                fill.className = 'h-full rounded-full transition-all ' + (rem < 0 ? 'bg-rose-400' : (pct >= 80 ? 'bg-amber-400' : 'bg-emerald-400'));
+            }
+            const bt = document.getElementById('req-budget-text');
+            if (bt) bt.textContent = formatUsd(committed) + ' / ' + formatUsd(budgetCents) + ' (' + pct + '%)';
+            const br = document.getElementById('req-budget-remaining');
+            if (br) br.textContent = rem >= 0 ? (formatUsd(rem) + ' remaining') : (formatUsd(-rem) + ' over budget');
+            budgetBar.classList.remove('hidden');
+        } else {
+            budgetBar.classList.add('hidden');
+        }
+    }
+
     const tbody = document.getElementById('req-table-body');
     if (!tbody) return;
-    const items = hubState.requisitions.items || [];
+    const subFilter = document.getElementById('req-subsystem-filter')?.value || 'ALL';
+    const q = String(document.getElementById('req-search-input')?.value || '').trim().toLowerCase();
+    const items = (hubState.requisitions.items || []).filter((it) => {
+        if (subFilter !== 'ALL' && it.subsystem !== subFilter) return false;
+        if (q && !(String(it.item_name || '') + ' ' + String(it.sku || '') + ' ' + String(it.vendor || '') + ' ' + String(it.notes || '')).toLowerCase().includes(q)) return false;
+        return true;
+    });
     if (!items.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="py-6 text-center font-mono-tech text-xs text-emerald-300/60">No requisition items yet. Click + New Request to add one.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="py-6 text-center font-mono-tech text-xs text-emerald-300/60">No matching requisition items.</td></tr>';
         return;
     }
 
@@ -3921,6 +4650,7 @@ function renderRequisitionsUI() {
             actions.push('<button type="button" onclick="setRequisitionStatus(' + it.id + ',\'REJECTED\')" class="btn-glass px-2 py-1 text-[10px] text-rose-300">Reject</button>');
         }
         if (isLeader && it.status === 'APPROVED') actions.push('<button type="button" onclick="setRequisitionStatus(' + it.id + ',\'RECEIVED\')" class="btn-glass px-2 py-1 text-[10px] text-cyan-300">Received</button>');
+        if (it.status === 'RECEIVED') actions.push('<button type="button" onclick="window.teamOps?.receiveRequisitionToInventory(' + it.id + ')" class="btn-glass px-2 py-1 text-[10px] text-emerald-300" title="Add to Team Inventory">&rarr; Inv</button>');
         if (isLeader || canDelete) actions.push('<button type="button" onclick="editRequisitionItem(' + it.id + ')" class="btn-glass px-2 py-1 text-[10px]">Edit</button>');
         if (canDelete) actions.push('<button type="button" onclick="deleteRequisitionItem(' + it.id + ')" class="btn-glass px-2 py-1 text-[10px] text-rose-300">&times;</button>');
 
@@ -3928,6 +4658,7 @@ function renderRequisitionsUI() {
             '<td class="py-2.5 pr-3">' + nameHtml +
                 '<div class="font-mono-tech text-[10px] text-emerald-300/60">' + escapeHtml([it.vendor, it.sku].filter(Boolean).join(' · ') || '—') + '</div>' +
                 (it.receipt_ref ? '<div class="font-mono-tech text-[10px] text-cyan-300/75">PO/Receipt: ' + escapeHtml(it.receipt_ref) + '</div>' : '') +
+                (it.notes ? '<div class="text-[10px] text-slate-300/75">' + escapeHtml(it.notes) + '</div>' : '') +
             '</td>' +
             '<td class="py-2.5 px-2 font-mono-tech text-[10px] text-emerald-200">' + escapeHtml(it.subsystem) + '</td>' +
             '<td class="py-2.5 px-2 font-mono-tech">' + Number(it.quantity) + '</td>' +
@@ -3959,6 +4690,8 @@ async function loadAgentStatus(showToast = false) {
         hubState.agent.configured = Boolean(data.configured);
         hubState.agent.model = data.model || 'openai/gpt-oss-120b';
         hubState.agent.tasks = Array.isArray(data.tasks) ? data.tasks : [];
+        const modelSel = document.getElementById('agent-model-select');
+        if (modelSel && Array.from(modelSel.options).some((o) => o.value === hubState.agent.model)) modelSel.value = hubState.agent.model;
 
         if (badge) {
             badge.textContent = data.configured ? ('Groq Ready · ' + hubState.agent.model) : 'Setup Required (add GROQ_API_KEY)';
@@ -4030,14 +4763,16 @@ function buildPendingReviewCardHtml(pa, scope = 'agent') {
         ${pa.summary ? `<div class="text-xs text-amber-50/90">${escapeHtml(pa.summary)}</div>` : ''}
         <pre class="p-2.5 rounded-lg bg-black/50 border border-white/10 text-[11px] text-emerald-100 whitespace-pre-wrap font-mono-tech max-h-56 overflow-y-auto scroll-glass">${escapeHtml(pa.preview || '')}</pre>
         <div class="flex flex-wrap items-center justify-end gap-2">
-            <button type="button" onclick="cancelPendingAgentAction(${id}, '${scope}')" class="btn-glass px-3 py-1.5 text-xs text-rose-300 border-rose-500/40">Discard</button>
-            <button type="button" onclick="confirmPendingAgentAction(${id}, '${scope}')" class="btn-neon px-4 py-1.5 text-xs font-bold">Approve &amp; Apply to ${tab}</button>
+            <button type="button" onclick="cancelPendingAgentAction(${id}, '${scope}', this)" class="btn-glass px-3 py-1.5 text-xs text-rose-300 border-rose-500/40">Discard</button>
+            <button type="button" onclick="confirmPendingAgentAction(${id}, '${scope}', this)" class="btn-neon px-4 py-1.5 text-xs font-bold">Approve &amp; Apply to ${tab}</button>
         </div>
     </div>`;
 }
 
-async function confirmPendingAgentAction(taskId, scope = 'agent') {
+async function confirmPendingAgentAction(taskId, scope = 'agent', btnEl = null) {
     const dashArea = document.getElementById('dash-ai-response-area');
+    const actionBtns = btnEl?.parentElement ? Array.from(btnEl.parentElement.querySelectorAll('button')) : [];
+    actionBtns.forEach((b) => { b.disabled = true; });
     try {
         const res = await fetch('/api/agent', {
             method: 'POST',
@@ -4064,12 +4799,15 @@ async function confirmPendingAgentAction(taskId, scope = 'agent') {
         }
         await loadAgentStatus(false);
     } catch (err) {
+        actionBtns.forEach((b) => { b.disabled = false; });
         showHubToast(err.message || 'Apply failed', true);
     }
 }
 
-async function cancelPendingAgentAction(taskId, scope = 'agent') {
+async function cancelPendingAgentAction(taskId, scope = 'agent', btnEl = null) {
     const dashArea = document.getElementById('dash-ai-response-area');
+    const actionBtns = btnEl?.parentElement ? Array.from(btnEl.parentElement.querySelectorAll('button')) : [];
+    actionBtns.forEach((b) => { b.disabled = true; });
     try {
         const res = await fetch('/api/agent', {
             method: 'POST',
@@ -4086,6 +4824,7 @@ async function cancelPendingAgentAction(taskId, scope = 'agent') {
         }
         await loadAgentStatus(false);
     } catch (err) {
+        actionBtns.forEach((b) => { b.disabled = false; });
         showHubToast(err.message || 'Discard failed', true);
     }
 }
@@ -4106,12 +4845,30 @@ function renderAgentTasks() {
         return '<div class="glass-well p-3 space-y-1.5">' +
             '<div class="flex flex-wrap items-center justify-between gap-2 font-mono-tech text-[10px]">' +
                 '<span class="neon-text font-bold">' + escapeHtml(t.task_type) + ' · ' + escapeHtml(t.model) + '</span>' +
-                '<span class="' + stCls + '">' + escapeHtml(t.status) + (t.total_tokens ? ' · ' + t.total_tokens + ' tok' : '') + '</span>' +
+                '<div class="flex items-center gap-1.5">' +
+                    '<span class="' + stCls + '">' + escapeHtml(t.status) + (t.total_tokens ? ' · ' + t.total_tokens + ' tok' : '') + '</span>' +
+                    (t.result ? '<button type="button" onclick="copyAgentTaskResult(' + Number(t.id) + ')" class="btn-glass px-1.5 py-0.5 text-[9px]">Copy</button>' : '') +
+                    '<button type="button" onclick="deleteAgentTask(' + Number(t.id) + ')" class="btn-glass px-1.5 py-0.5 text-[9px] text-rose-300">Del</button>' +
+                '</div>' +
             '</div>' +
             '<div class="text-[11px] text-emerald-100/70 truncate">Prompt: ' + escapeHtml(t.prompt) + '</div>' +
             bodyHtml +
         '</div>';
     }).join('');
+}
+
+async function copyAgentTaskResult(taskId) {
+    const t = (hubState.agent.tasks || []).find((x) => Number(x.id) === Number(taskId));
+    if (!t?.result) return;
+    try { await navigator.clipboard.writeText(t.result); showHubToast('Result copied'); }
+    catch { showHubToast('Could not copy automatically', true); }
+}
+
+async function deleteAgentTask(taskId) {
+    const { ok, data } = await infinityApiFetch('/api/agent?id=' + encodeURIComponent(taskId), { method: 'DELETE' });
+    if (!ok) { showHubToast(data?.error || 'Could not delete task', true); return; }
+    showHubToast('Task deleted');
+    await loadAgentStatus(false);
 }
 
 // ----------------------------------------------------------------------------
@@ -4129,16 +4886,30 @@ const teamCodeState = {
     conflict: null
 };
 
+function getUiPrefsKey() {
+    if (hubState.user?.group_id && hubState.user?.username) {
+        return UI_PREFS_KEY + '_' + String(hubState.user.group_id).toUpperCase() + '_' + String(hubState.user.username).toLowerCase();
+    }
+    return UI_PREFS_KEY;
+}
+
 function readUiPrefs() {
     try {
-        return JSON.parse(localStorage.getItem(UI_PREFS_KEY) || '{}') || {};
+        const key = getUiPrefsKey();
+        const raw = localStorage.getItem(key);
+        if (raw) return JSON.parse(raw) || {};
+        if (key !== UI_PREFS_KEY) {
+            const legacy = localStorage.getItem(UI_PREFS_KEY);
+            if (legacy) return JSON.parse(legacy) || {};
+        }
+        return {};
     } catch {
         return {};
     }
 }
 
 function writeUiPrefs(next) {
-    try { localStorage.setItem(UI_PREFS_KEY, JSON.stringify(next)); } catch {}
+    try { localStorage.setItem(getUiPrefsKey(), JSON.stringify(next)); } catch {}
 }
 
 let aiModeControlsBound = false;
@@ -4365,13 +5136,23 @@ function applySavedUiPrefs() {
 
     applyAiModeUI(aiMode);
 
+    const currentVals = { accent, density, surface, fontScale, radius, glow };
+    document.querySelectorAll('[data-theme-pref]').forEach((btn) => {
+        const k = btn.getAttribute('data-theme-pref');
+        const v = btn.getAttribute('data-theme-val');
+        const isAct = currentVals[k] === v;
+        btn.classList.toggle('is-active', isAct);
+        btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    });
+
     const tagEl = document.getElementById('dash-tagline');
     const tagInput = document.getElementById('settings-tagline-input');
     if (prefs.tagline) {
         if (tagEl) tagEl.textContent = prefs.tagline;
         if (tagInput) tagInput.value = prefs.tagline;
-    } else if (tagEl) {
-        tagEl.textContent = 'Your Team management tool — where should we build today?';
+    } else {
+        if (tagEl) tagEl.textContent = 'Your Team management tool — where should we build today?';
+        if (tagInput) tagInput.value = '';
     }
 }
 
@@ -4384,7 +5165,10 @@ function setUiPref(key, value) {
 }
 
 function resetUiPrefs() {
-    try { localStorage.removeItem(UI_PREFS_KEY); } catch {}
+    try {
+        localStorage.removeItem(getUiPrefsKey());
+        localStorage.removeItem(UI_PREFS_KEY);
+    } catch {}
     applySavedUiPrefs();
     showHubToast('Theme reset to defaults');
 }
@@ -4415,15 +5199,25 @@ function renderDashboardHome() {
     const pillEl = document.getElementById('dash-team-pill');
     if (greetEl) greetEl.textContent = hubState.user?.username || 'Operator';
     if (pillEl) {
-        pillEl.textContent = hubState.user
-            ? `INFINITY NET // GROUP ${hubState.user.group_id} (${hubState.user.role})`
-            : 'INFINITY NET // TEAM WORKSPACE';
+        if (hubState.user) {
+            const teamName = hubState.team?.name && hubState.team.name !== `Team ${hubState.user.group_id}`
+                ? `${hubState.team.name} (#${hubState.user.group_id})`
+                : `GROUP ${hubState.user.group_id}`;
+            pillEl.textContent = `INFINITY NET // ${teamName} (${hubState.user.role})`;
+        } else {
+            pillEl.textContent = 'INFINITY NET // TEAM WORKSPACE';
+        }
     }
 }
 
 async function submitDashboardPrompt(e) {
     e.preventDefault();
     if (getAiMode() !== 'ai') return;
+    if (!hubState.user) {
+        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        showHubToast('Please sign in first', true);
+        return;
+    }
     const input = document.getElementById('dash-agent-prompt');
     const btn = document.getElementById('dash-agent-submit-btn');
     const area = document.getElementById('dash-ai-response-area');
@@ -4491,12 +5285,17 @@ function renderChatMembersPanel() {
     el.innerHTML = hubState.roster.map((m) => {
         const bg = avatarColorForUser(m.username);
         const initials = String(m.username || 'OP').slice(0, 2).toUpperCase();
+        const isInactive = m.is_active === false;
         const roleColor = m.role === 'ADMIN' ? 'text-amber-300' : m.role === 'CAPTAIN' ? 'text-emerald-300' : 'text-slate-300';
-        return `<div class="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-white/5">
-            <span class="discord-avatar" style="background:${bg};width:26px;height:26px;font-size:0.6rem">${escapeHtml(initials)}</span>
+        const metaParts = [m.role];
+        if (m.subteam) metaParts.push(m.subteam);
+        if (m.title) metaParts.push(m.title);
+        if (isInactive) metaParts.push('INACTIVE');
+        return `<div class="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-white/5 ${isInactive ? 'opacity-55' : ''}">
+            <span class="discord-avatar flex-shrink-0" style="background:${bg};width:26px;height:26px;font-size:0.6rem">${escapeHtml(initials)}</span>
             <div class="min-w-0">
                 <div class="text-[11px] font-bold truncate ${roleColor}">${escapeHtml(m.username)}</div>
-                <div class="text-[9px] font-mono-tech text-slate-500">${escapeHtml(m.role)}</div>
+                <div class="text-[9px] font-mono-tech truncate ${isInactive ? 'text-rose-300' : 'text-slate-500'}">${escapeHtml(metaParts.join(' · '))}</div>
             </div>
         </div>`;
     }).join('');
@@ -4505,8 +5304,11 @@ function renderChatMembersPanel() {
 function toggleChatMembersPanel() {
     const panel = document.getElementById('chat-members-panel');
     if (!panel) return;
-    panel.classList.toggle('lg:flex');
-    panel.classList.toggle('hidden');
+    if (window.innerWidth < 1024) {
+        panel.classList.toggle('chat-members-mobile-open');
+    } else {
+        panel.classList.toggle('chat-members-collapsed');
+    }
 }
 
 function appendChatEmoji(emoji) {
@@ -4583,7 +5385,18 @@ async function openTeamCodeFile(fileId) {
         teamCodeState.versions = data.versions || [];
         teamCodeState.collaborators = data.collaborators || [];
         teamCodeState.conflict = null;
+        teamCodeState.previewingRev = null;
+        const _ed = document.getElementById('teamcode-editor');
+        if (_ed) _ed.readOnly = false;
+        const _sb = document.getElementById('teamcode-save-btn');
+        if (_sb) _sb.disabled = false;
+        document.getElementById('teamcode-preview-banner')?.classList.add('hidden');
 
+        const _delBtn = document.getElementById('teamcode-delete-btn');
+        if (_delBtn) {
+            const canDel = !hubState.user || hubState.user.role === 'ADMIN' || hubState.user.role === 'CAPTAIN' || Number(data.file.created_by_user_id) === Number(hubState.user.id);
+            _delBtn.classList.toggle('hidden', !canDel);
+        }
         document.getElementById('teamcode-active-filename').textContent = data.file.filename;
         document.getElementById('teamcode-active-meta').textContent = `v${data.file.revision} · last saved by @${data.file.last_edited_by_username} · AES-256-GCM`;
         document.getElementById('teamcode-language-select').value = data.file.language || 'java';
@@ -4599,7 +5412,12 @@ async function openTeamCodeFile(fileId) {
 }
 
 async function openNewTeamCodePrompt() {
-    const filename = prompt('Enter new code filename (e.g. TeleOpDrive.java or auto.py):');
+    const filename = await openHubPromptModal({
+        title: 'New TeamCode File',
+        message: 'Enter new code filename (e.g. TeleOpDrive.java or auto.py):',
+        placeholder: 'TeleOpDrive.java',
+        confirmLabel: 'Create File'
+    });
     if (!filename || !filename.trim()) return;
     try {
         const starter = `// ${filename.trim()} — Infinity Net TeamCode\n`;
@@ -4624,12 +5442,41 @@ async function uploadTeamCodeFile(event) {
     if (!file) return;
     try {
         const content = await file.text();
+        const existing = teamCodeState.files.find((f) => String(f.filename || '').toLowerCase() === file.name.toLowerCase());
         const res = await fetch('/api/teamcode', {
             method: 'POST',
             headers: getAuthHeaders(true),
             body: JSON.stringify({ filename: file.name, content, commit_note: `Uploaded ${file.name}` })
         });
         const data = await res.json();
+        if (res.status === 409 || (existing && !res.ok)) {
+            const target = existing || teamCodeState.files.find((f) => String(f.filename || '').toLowerCase() === file.name.toLowerCase());
+            if (target) {
+                const okRev = await openHubConfirmModal({
+                    title: 'Upload New Revision?',
+                    message: `"${file.name}" already exists (v${target.revision}). Upload this file as a new revision?`,
+                    confirmLabel: 'Upload Revision'
+                });
+                if (!okRev) return;
+                const putRes = await fetch('/api/teamcode', {
+                    method: 'PUT',
+                    headers: getAuthHeaders(true),
+                    body: JSON.stringify({
+                        id: target.id,
+                        content,
+                        expected_revision: target.revision,
+                        commit_note: `Uploaded revision of ${file.name}`,
+                        force: true
+                    })
+                });
+                const putData = await putRes.json();
+                if (!putRes.ok) throw new Error(putData.error || 'Revision upload failed');
+                await loadTeamCodeFiles(false);
+                await openTeamCodeFile(target.id);
+                showHubToast(`Uploaded ${file.name} as v${putData.revision}`);
+                return;
+            }
+        }
         if (!res.ok) throw new Error(data.error || 'Upload failed');
         await loadTeamCodeFiles(false);
         await openTeamCodeFile(data.id);
@@ -4722,11 +5569,58 @@ async function previewTeamCodeVersion(rev) {
         const res = await fetch(`/api/teamcode?id=${teamCodeState.activeFile.id}&version=${rev}`, { headers: getAuthHeaders() });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Could not load version');
-        document.getElementById('teamcode-editor').value = data.version.content || '';
-        showHubToast(`Previewing v${rev} (click Restore or Save New Version to keep)`);
+        const ed = document.getElementById('teamcode-editor');
+        if (ed) { ed.value = data.version.content || ''; ed.readOnly = true; }
+        teamCodeState.previewingRev = rev;
+        const saveBtn = document.getElementById('teamcode-save-btn');
+        if (saveBtn) saveBtn.disabled = true;
+        const msg = document.getElementById('teamcode-preview-msg');
+        if (msg) msg.textContent = `Previewing read-only v${rev} (latest is v${teamCodeState.activeFile.revision})`;
+        document.getElementById('teamcode-preview-banner')?.classList.remove('hidden');
     } catch (err) {
         showHubToast(err.message || 'Preview failed', true);
     }
+}
+
+async function restorePreviewedTeamCode() {
+    if (teamCodeState.previewingRev) {
+        const rev = teamCodeState.previewingRev;
+        exitTeamCodePreview();
+        await restoreTeamCodeVersion(rev);
+    }
+}
+
+function exitTeamCodePreview() {
+    teamCodeState.previewingRev = null;
+    const ed = document.getElementById('teamcode-editor');
+    if (ed) {
+        ed.readOnly = false;
+        if (teamCodeState.activeFile) ed.value = teamCodeState.activeFile.content || '';
+    }
+    const saveBtn = document.getElementById('teamcode-save-btn');
+    if (saveBtn) saveBtn.disabled = false;
+    document.getElementById('teamcode-preview-banner')?.classList.add('hidden');
+}
+
+async function renameActiveTeamCode() {
+    if (!teamCodeState.activeFile) return;
+    const next = await openHubPromptModal({
+        title: 'Rename Code File',
+        message: 'Enter new filename:',
+        defaultValue: teamCodeState.activeFile.filename,
+        confirmLabel: 'Rename'
+    });
+    if (!next || !next.trim() || next.trim() === teamCodeState.activeFile.filename) return;
+    const { ok, data } = await infinityApiFetch('/api/teamcode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'rename', file_id: teamCodeState.activeFile.id, filename: next.trim() })
+    });
+    if (!ok) { showHubToast(data?.error || 'Rename failed', true); return; }
+    teamCodeState.activeFile.filename = data.filename || next.trim();
+    document.getElementById('teamcode-active-filename').textContent = teamCodeState.activeFile.filename;
+    await loadTeamCodeFiles(false);
+    showHubToast('Renamed to ' + teamCodeState.activeFile.filename);
 }
 
 async function restoreTeamCodeVersion(rev) {
@@ -4749,18 +5643,18 @@ async function restoreTeamCodeVersion(rev) {
 
 function downloadActiveTeamCode() {
     if (!teamCodeState.activeFile) return;
-    const blob = new Blob([document.getElementById('teamcode-editor').value], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = teamCodeState.activeFile.filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlobFile(new Blob([document.getElementById('teamcode-editor').value], { type: 'text/plain;charset=utf-8' }), teamCodeState.activeFile.filename);
 }
 
 async function deleteActiveTeamCode() {
     if (!teamCodeState.activeFile) return;
-    if (!confirm(`Delete ${teamCodeState.activeFile.filename} and all its versions?`)) return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Delete Code File',
+        message: `Delete ${teamCodeState.activeFile.filename} and all its versions?`,
+        confirmLabel: 'Delete',
+        danger: true
+    });
+    if (!okConfirm) return;
     try {
         const res = await fetch(`/api/teamcode?id=${teamCodeState.activeFile.id}`, {
             method: 'DELETE',
@@ -4787,7 +5681,7 @@ function renderTeamCodeCollaborators() {
         el.textContent = 'Open a file to start collaborating';
         return;
     }
-    const names = teamCodeState.collaborators.map(c => `@${c.username}`);
+    const names = teamCodeState.collaborators.map(c => `@${c.username} (L${c.cursor_line || 1})`);
     el.textContent = names.length
         ? `Live now: ${names.join(', ')} · auto-checking revisions every 5s`
         : 'You are editing solo · auto-checking revisions every 5s';
@@ -4836,10 +5730,36 @@ function writeLocalWidgets(list) {
     try { localStorage.setItem(widgetsStorageKey(), JSON.stringify(list)); } catch {}
 }
 
-function toggleWidgetBuilder(show) {
+function toggleWidgetBuilder(show, editLocalId = null) {
     const card = document.getElementById('widget-builder-card');
-    if (card) card.classList.toggle('hidden', !show);
+    if (!card) return;
+    card.classList.toggle('hidden', !show);
+    const heading = card.querySelector('h3');
+    if (!show) {
+        hubState.editingWidgetLocalId = null;
+        if (heading) heading.textContent = '// CREATE OR SHARE HTML WIDGET';
+        return;
+    }
+    hubState.editingWidgetLocalId = editLocalId || null;
+    if (heading) {
+        heading.textContent = editLocalId ? '// EDIT HTML WIDGET' : '// CREATE OR SHARE HTML WIDGET';
+    }
 }
+
+function editHtmlWidget(localId) {
+    const target = readLocalWidgets().find((w) => w.local_id === localId);
+    if (!target) return;
+    document.getElementById('widget-title-input').value = target.title || '';
+    document.getElementById('widget-desc-input').value = target.description || '';
+    document.getElementById('widget-category-input').value = target.category || 'CUSTOM';
+    document.getElementById('widget-accent-input').value = safeHexColor(target.accent, '#10b981');
+    document.getElementById('widget-html-input').value = target.html || '';
+    const toggle = document.getElementById('widget-share-team-toggle');
+    if (toggle) toggle.checked = Boolean(target.remote_id);
+    toggleWidgetBuilder(true, localId);
+    document.getElementById('widget-builder-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+window.editHtmlWidget = editHtmlWidget;
 
 function loadWidgetTemplate(kind) {
     const titleEl = document.getElementById('widget-title-input');
@@ -4893,42 +5813,73 @@ async function saveHtmlWidget() {
     }
 
     const local = readLocalWidgets();
-    const entry = {
-        local_id: `w_${Date.now()}`,
-        remote_id: null,
-        title,
-        description,
-        category,
-        accent,
-        html,
-        author_username: hubState.user?.username || 'local',
-        updated_at: new Date().toISOString()
-    };
+    const editId = hubState.editingWidgetLocalId;
+    const existingIdx = editId ? local.findIndex((w) => w.local_id === editId) : -1;
+    const existing = existingIdx >= 0 ? local[existingIdx] : null;
+    const entry = existing
+        ? {
+            ...existing,
+            title,
+            description,
+            category,
+            accent,
+            html,
+            updated_at: new Date().toISOString()
+        }
+        : {
+            local_id: `w_${Date.now()}`,
+            remote_id: null,
+            title,
+            description,
+            category,
+            accent,
+            html,
+            author_username: hubState.user?.username || 'local',
+            updated_at: new Date().toISOString()
+        };
 
+    let syncErrorMsg = '';
     if (shareTeam && hubState.user) {
         try {
+            const method = entry.remote_id ? 'PUT' : 'POST';
+            const body = entry.remote_id
+                ? { id: entry.remote_id, title, description, category, accent, html }
+                : { title, description, category, accent, html };
             const res = await fetch('/api/widgets', {
-                method: 'POST',
+                method,
                 headers: getAuthHeaders(true),
-                body: JSON.stringify({ title, description, category, accent, html })
+                body: JSON.stringify(body)
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             if (res.ok && data.widget) {
                 entry.remote_id = data.widget.id;
+                entry.updated_at = data.widget.updated_at || entry.updated_at;
+            } else {
+                syncErrorMsg = data?.error || `HTTP ${res.status}`;
             }
         } catch {
-            showHubToast('Saved locally (team sync unavailable)', true);
+            syncErrorMsg = 'network error';
         }
     }
 
-    local.unshift(entry);
+    if (existingIdx >= 0) {
+        local[existingIdx] = entry;
+    } else {
+        local.unshift(entry);
+    }
     writeLocalWidgets(local);
     renderWidgetsGrid();
     toggleWidgetBuilder(false);
     document.getElementById('widget-title-input').value = '';
     document.getElementById('widget-desc-input').value = '';
     document.getElementById('widget-html-input').value = '';
-    showHubToast(entry.remote_id ? 'Widget saved locally & shared with team' : 'Widget saved in local storage');
+    if (syncErrorMsg) {
+        showHubToast(`Saved locally; team share failed: ${syncErrorMsg}`, true);
+    } else if (existingIdx >= 0) {
+        showHubToast(entry.remote_id && shareTeam ? 'Widget updated & synced with team' : 'Widget updated locally');
+    } else {
+        showHubToast(entry.remote_id ? 'Widget saved locally & shared with team' : 'Widget saved in local storage');
+    }
 }
 
 async function syncSharedTeamWidgets(showToast = false) {
@@ -4936,14 +5887,20 @@ async function syncSharedTeamWidgets(showToast = false) {
         const res = await fetch('/api/widgets', { headers: getAuthHeaders() });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Sync failed');
-        const local = readLocalWidgets();
-        const byRemote = new Set(local.filter(w => w.remote_id).map(w => w.remote_id));
-        let added = 0;
-        for (const rw of (data.widgets || [])) {
-            if (!byRemote.has(rw.id)) {
-                local.unshift({
-                    local_id: `wr_${rw.id}`,
-                    remote_id: rw.id,
+        const remoteList = Array.isArray(data.widgets) ? data.widgets : [];
+        const remoteMap = new Map(remoteList.map((rw) => [Number(rw.id), rw]));
+        const prevLocal = readLocalWidgets();
+        const kept = [];
+        let pruned = 0;
+        for (const lw of prevLocal) {
+            if (lw.remote_id) {
+                const rw = remoteMap.get(Number(lw.remote_id));
+                if (!rw) {
+                    pruned++;
+                    continue;
+                }
+                kept.push({
+                    ...lw,
                     title: rw.title,
                     description: rw.description,
                     category: rw.category,
@@ -4952,12 +5909,34 @@ async function syncSharedTeamWidgets(showToast = false) {
                     author_username: rw.author_username,
                     updated_at: rw.updated_at
                 });
-                added++;
+                remoteMap.delete(Number(lw.remote_id));
+            } else {
+                kept.push(lw);
             }
         }
-        writeLocalWidgets(local);
+        let added = 0;
+        for (const rw of remoteMap.values()) {
+            kept.unshift({
+                local_id: `wr_${rw.id}`,
+                remote_id: rw.id,
+                title: rw.title,
+                description: rw.description,
+                category: rw.category,
+                accent: rw.accent,
+                html: rw.html,
+                author_username: rw.author_username,
+                updated_at: rw.updated_at
+            });
+            added++;
+        }
+        writeLocalWidgets(kept);
         renderWidgetsGrid();
-        if (showToast) showHubToast(added ? `Synced ${added} new team widget(s) into local storage` : 'Team widgets up to date');
+        if (showToast) {
+            const parts = [];
+            if (added) parts.push(`added ${added}`);
+            if (pruned) parts.push(`pruned ${pruned}`);
+            showHubToast(parts.length ? `Synced team widgets (${parts.join(', ')})` : 'Team widgets up to date');
+        }
     } catch (err) {
         if (showToast) showHubToast(err.message || 'Widget sync failed', true);
     }
@@ -4967,10 +5946,26 @@ async function deleteHtmlWidget(localId) {
     const local = readLocalWidgets();
     const target = local.find(w => w.local_id === localId);
     if (!target) return;
-    if (target.remote_id && confirm('Also delete the shared team copy from the database?')) {
-        try {
-            await fetch(`/api/widgets?id=${target.remote_id}`, { method: 'DELETE', headers: getAuthHeaders() });
-        } catch {}
+    if (target.remote_id) {
+        const delRemote = await openHubConfirmModal({
+            title: 'Delete Shared Widget Copy?',
+            message: `"${target.title}" is shared with your team. Also delete the shared database copy for everyone?`,
+            confirmLabel: 'Delete Shared Copy',
+            danger: true
+        });
+        if (delRemote) {
+            try {
+                const res = await fetch(`/api/widgets?id=${target.remote_id}`, { method: 'DELETE', headers: getAuthHeaders() });
+                if (!res.ok) {
+                    const errData = await res.json().catch(() => ({}));
+                    showHubToast(errData?.error || 'Could not delete shared team copy', true);
+                    return;
+                }
+            } catch {
+                showHubToast('Network error deleting shared team copy', true);
+                return;
+            }
+        }
     }
     writeLocalWidgets(local.filter(w => w.local_id !== localId));
     renderWidgetsGrid();
@@ -4978,13 +5973,7 @@ async function deleteHtmlWidget(localId) {
 }
 
 function exportLocalWidgetsJson() {
-    const blob = new Blob([JSON.stringify(readLocalWidgets(), null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `infinitynet-widgets-${hubState.user?.group_id || 'team'}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlobFile(new Blob([JSON.stringify(readLocalWidgets(), null, 2)], { type: 'application/json' }), `infinitynet-widgets-${hubState.user?.group_id || 'team'}.json`);
 }
 
 async function importLocalWidgetsJson(event) {
@@ -5040,12 +6029,34 @@ function renderWidgetsGrid() {
             <div class="text-xs text-slate-400 truncate">${escapeHtml(w.description || `By @${w.author_username || 'local'}`)}</div>
         </div>`;
 
+        const btnGroup = document.createElement('div');
+        btnGroup.className = 'flex flex-wrap justify-end gap-1.5 flex-shrink-0';
+        const fsBtn = document.createElement('button');
+        fsBtn.type = 'button';
+        fsBtn.className = 'btn-glass px-2 py-1 text-[11px]';
+        fsBtn.textContent = 'Fullscreen';
+        fsBtn.onclick = () => openAppFullscreen({
+            widgetId: w.remote_id ? Number(w.remote_id) : null,
+            title: w.title,
+            category: w.category || 'TOOL',
+            accent: safeHexColor(w.accent, '#10b981'),
+            subtitle: `${w.remote_id ? 'Shared Team Widget' : 'Local Widget'} · by @${w.author_username || 'local'}`,
+            html: String(w.html || '')
+        });
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn-glass px-2 py-1 text-[11px] text-cyan-200 border-cyan-400/35';
+        editBtn.textContent = 'Edit';
+        editBtn.onclick = () => editHtmlWidget(w.local_id);
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className = 'btn-glass px-2.5 py-1 text-[11px] text-rose-300 border-rose-500/35';
+        delBtn.className = 'btn-glass px-2 py-1 text-[11px] text-rose-300 border-rose-500/35';
         delBtn.textContent = 'Remove';
         delBtn.onclick = () => deleteHtmlWidget(w.local_id);
-        header.appendChild(delBtn);
+        btnGroup.appendChild(fsBtn);
+        btnGroup.appendChild(editBtn);
+        btnGroup.appendChild(delBtn);
+        header.appendChild(btnGroup);
 
         const iframe = document.createElement('iframe');
         iframe.className = 'widget-iframe';
@@ -5143,7 +6154,13 @@ async function saveTeamGroqKey(e) {
 }
 
 async function deleteTeamGroqKey() {
-    if (!confirm('Remove your team\'s encrypted Groq API key?')) return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Remove Groq API Key',
+        message: "Remove your team's encrypted Groq API key?",
+        confirmLabel: 'Remove Key',
+        danger: true
+    });
+    if (!okConfirm) return;
     try {
         const res = await fetch('/api/settings', {
             method: 'POST',
@@ -5159,6 +6176,18 @@ async function deleteTeamGroqKey() {
     }
 }
 
+async function saveTeamGroqModelOnly() {
+    const preferredModel = document.getElementById('settings-groq-model-select')?.value || 'openai/gpt-oss-120b';
+    const { ok, data } = await infinityApiFetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'update_groq_model', preferred_model: preferredModel })
+    });
+    if (!ok) { showHubToast(data?.error || 'Could not update model', true); return; }
+    showHubToast(data?.message || ('Model set to ' + preferredModel));
+    await loadTeamSettings(false);
+}
+
 async function exportTeamDataArchive() {
     try {
         const res = await fetch('/api/settings?action=export', { headers: getAuthHeaders() });
@@ -5167,12 +6196,7 @@ async function exportTeamDataArchive() {
             throw new Error(d.error || 'Export failed');
         }
         const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `infinitynet-team-${hubState.user?.group_id || 'export'}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
+        downloadBlobFile(blob, `infinitynet-team-${hubState.user?.group_id || 'export'}.json`);
         showHubToast('Team data archive exported');
     } catch (err) {
         showHubToast(err.message || 'Export failed', true);
@@ -5430,19 +6454,13 @@ function assignSandboxedAppSrcdoc(iframe, rawHtml, { lock60Fps = true } = {}) {
 
 function suspendBackgroundAppIframes() {
     document.querySelectorAll('iframe.widget-iframe').forEach((f) => {
-        if (!f.dataset.suspendedSrcdoc && f.srcdoc) {
-            f.dataset.suspendedSrcdoc = f.srcdoc;
-            f.srcdoc = '';
-        }
+        f.style.visibility = 'hidden';
     });
 }
 
 function resumeBackgroundAppIframes() {
     document.querySelectorAll('iframe.widget-iframe').forEach((f) => {
-        if (f.dataset.suspendedSrcdoc) {
-            f.srcdoc = f.dataset.suspendedSrcdoc;
-            delete f.dataset.suspendedSrcdoc;
-        }
+        f.style.visibility = '';
     });
 }
 
@@ -5574,7 +6592,7 @@ async function loadDashboardInstalledApps() {
                     accent: String(w.accent || p.accent).slice(0, 20)
                 };
             });
-        if (reconciledPins.length !== existingPins.length) {
+        if (JSON.stringify(reconciledPins) !== JSON.stringify(existingPins)) {
             savePinnedSidebarApps(reconciledPins);
         }
         renderPinnedSidebarApps();
@@ -5587,7 +6605,7 @@ async function loadDashboardInstalledApps() {
         const role = String(hubState.user.role || '').toUpperCase();
         const uid = Number(hubState.user.id || 0);
         grid.innerHTML = '';
-        items.slice(0, 12).forEach((w) => {
+        items.forEach((w) => {
             const isJustInstalled = appStoreJustInstalledWidgetIds.has(Number(w.id));
             const isPinned = isAppPinnedToSidebar(w.id);
             const card = document.createElement('div');
@@ -5680,7 +6698,13 @@ async function loadDashboardInstalledApps() {
 }
 
 async function uninstallDashboardApp(widgetId, title, cardEl, btnEl) {
-    if (!confirm(`Uninstall "${title}" from your team Dashboard?`)) return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Uninstall App',
+        message: `Uninstall "${title}" from your team Dashboard?`,
+        confirmLabel: 'Uninstall',
+        danger: true
+    });
+    if (!okConfirm) return;
     if (btnEl) {
         btnEl.disabled = true;
         btnEl.textContent = 'Removing...';
@@ -5715,10 +6739,42 @@ async function uninstallDashboardApp(widgetId, title, cardEl, btnEl) {
 // SHARED TEAM CALENDAR (encrypted D1, editable by any team member)
 // ----------------------------------------------------------------------------
 const calState = {
-    year: new Date().getUTCFullYear(),
-    month: new Date().getUTCMonth(), // 0-indexed
+    year: new Date().getFullYear(),
+    month: new Date().getMonth(), // 0-indexed local
+    filter: 'upcoming',
     events: []
 };
+
+function setCalendarFilter(filter) {
+    calState.filter = filter || 'upcoming';
+    document.querySelectorAll('#cal-list-filters [data-cal-filter]').forEach((b) => {
+        setButtonActiveNeon(b, b.getAttribute('data-cal-filter') === calState.filter);
+    });
+    renderCalendarMonth();
+}
+
+function exportCalendarIcs() {
+    if (!calState.events.length) { showHubToast('No calendar events to export.', true); return; }
+    const escIcs = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Infinity Net//Team Calendar//EN'];
+    for (const ev of calState.events) {
+        const day = String(ev.event_date || '').replace(/-/g, '');
+        if (day.length !== 8) continue;
+        lines.push('BEGIN:VEVENT', 'UID:infinitynet-' + ev.id + '@local', 'SUMMARY:' + escIcs(ev.title));
+        if (ev.start_time) {
+            const st = String(ev.start_time).replace(':', '') + '00';
+            lines.push('DTSTART:' + day + 'T' + st);
+            if (ev.end_time) lines.push('DTEND:' + day + 'T' + String(ev.end_time).replace(':', '') + '00');
+        } else {
+            lines.push('DTSTART;VALUE=DATE:' + day);
+        }
+        if (ev.location) lines.push('LOCATION:' + escIcs(ev.location));
+        if (ev.notes) lines.push('DESCRIPTION:' + escIcs(ev.notes));
+        lines.push('END:VEVENT');
+    }
+    lines.push('END:VCALENDAR');
+    downloadBlobFile(new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' }), 'team-calendar-' + (hubState.user?.group_id || 'team') + '.ics');
+}
 
 async function loadCalendarEvents(showToast = false) {
     try {
@@ -5750,14 +6806,14 @@ function renderCalendarMonth() {
     if (grid) {
         const firstDay = new Date(Date.UTC(calState.year, calState.month, 1)).getUTCDay();
         const daysInMonth = new Date(Date.UTC(calState.year, calState.month + 1, 0)).getUTCDate();
-        const todayStr = new Date().toISOString().slice(0, 10);
+        const todayStr = todayIsoLocal();
         const cells = [];
         for (let i = 0; i < firstDay; i++) cells.push('<div class="cal-day-cell opacity-25"></div>');
         for (let d = 1; d <= daysInMonth; d++) {
             const iso = `${calState.year}-${String(calState.month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
             const dayEvents = calState.events.filter(ev => ev.event_date === iso);
             const badges = dayEvents.slice(0, 2).map(ev =>
-                `<div class="truncate text-[9px] font-mono-tech px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-200 mt-0.5">${escapeHtml(ev.title)}</div>`
+                `<div role="button" tabindex="0" onclick="event.stopPropagation(); openCalendarEditor('${iso}', ${Number(ev.id)})" class="truncate text-[9px] font-mono-tech px-1 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 mt-0.5">${escapeHtml(ev.title)}</div>`
             ).join('');
             const more = dayEvents.length > 2 ? `<div class="text-[9px] text-slate-400">+${dayEvents.length - 2} more</div>` : '';
             cells.push(`<button type="button" onclick="openCalendarEditor('${iso}')" class="cal-day-cell ${iso === todayStr ? 'cal-day-today' : ''}">
@@ -5768,10 +6824,16 @@ function renderCalendarMonth() {
         grid.innerHTML = cells.join('');
     }
     if (upcoming) {
-        if (!calState.events.length) {
-            upcoming.innerHTML = '<div class="text-xs text-slate-400">No events yet. Click + Add Event or click any day on the calendar.</div>';
+        const todayStr = todayIsoLocal();
+        const filteredEvs = calState.events.filter((ev) => {
+            if (calState.filter === 'upcoming') return ev.event_date >= todayStr;
+            if (calState.filter === 'past') return ev.event_date < todayStr;
+            return true;
+        });
+        if (!filteredEvs.length) {
+            upcoming.innerHTML = '<div class="text-xs text-slate-400">No events in this view. Click + Add Event or switch filter.</div>';
         } else {
-            upcoming.innerHTML = calState.events.map(ev =>
+            upcoming.innerHTML = filteredEvs.map(ev =>
                 `<button type="button" onclick="openCalendarEditor('${ev.event_date}', ${ev.id})" class="w-full text-left glass-well p-2.5 space-y-0.5 hover:border-emerald-400/50 transition">
                     <div class="flex items-center justify-between font-mono-tech text-[10px]">
                         <span class="text-emerald-300 font-bold">${escapeHtml(ev.event_date)}${ev.start_time ? ' · ' + escapeHtml(ev.start_time) : ''}</span>
@@ -5820,6 +6882,12 @@ async function saveCalendarEvent(e) {
         location: document.getElementById('cal-location-input').value.trim(),
         notes: document.getElementById('cal-notes-input').value.trim()
     };
+    if (payload.start_time && payload.end_time && payload.end_time < payload.start_time) {
+        showHubToast('End time must be after start time.', true);
+        return;
+    }
+    const saveBtn = document.getElementById('cal-save-btn');
+    if (saveBtn) saveBtn.disabled = true;
     try {
         const res = await fetch('/api/calendar', {
             method: id ? 'PUT' : 'POST',
@@ -5833,12 +6901,21 @@ async function saveCalendarEvent(e) {
         showHubToast(id ? 'Event updated' : 'Encrypted event added');
     } catch (err) {
         showHubToast(err.message || 'Save failed', true);
+    } finally {
+        if (saveBtn) saveBtn.disabled = false;
     }
 }
 
 async function deleteCalendarEvent() {
     const id = document.getElementById('cal-event-id').value;
-    if (!id || !confirm('Delete this team calendar event?')) return;
+    if (!id) return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Delete Calendar Event',
+        message: 'Delete this team calendar event?',
+        confirmLabel: 'Delete',
+        danger: true
+    });
+    if (!okConfirm) return;
     try {
         const res = await fetch(`/api/calendar?id=${encodeURIComponent(id)}`, { method: 'DELETE', headers: getAuthHeaders() });
         const data = await res.json();
@@ -5896,6 +6973,8 @@ function showAppStoreInstallBanner(title) {
     banner.classList.remove('hidden');
 }
 
+const appStoreCache = { listings: [], isAdmin: false, canUninstall: false };
+
 async function loadAppStoreListings(showToast = false) {
     const grid = document.getElementById('appstore-grid');
     if (!grid) return;
@@ -5903,18 +6982,37 @@ async function loadAppStoreListings(showToast = false) {
         const res = await fetch('/api/appstore', { headers: getAuthHeaders() });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Could not load App Store');
-        const listings = data.listings || [];
-        const isAdmin = Boolean(data.is_admin);
-        const canUninstall = Boolean(data.can_uninstall || isAdmin);
-        if (!listings.length) {
-            grid.innerHTML = '<div class="md:col-span-2 liquid-glass p-6 text-center text-sm text-slate-400">No community apps published yet. Click <strong>+ Publish HTML Tool</strong> to share your team&apos;s tool!</div>';
-            return;
-        }
-        grid.innerHTML = '';
-        const flashId = appStoreLastInstalledListingId;
-        appStoreLastInstalledListingId = null;
+        appStoreCache.listings = data.listings || [];
+        appStoreCache.isAdmin = Boolean(data.is_admin);
+        appStoreCache.canUninstall = Boolean(data.can_uninstall || data.is_admin);
+        renderAppStoreGrid();
+        if (showToast) showHubToast('App Store refreshed');
+    } catch (err) {
+        showHubToast(err.message || 'App Store unavailable', true);
+    }
+}
 
-        listings.forEach((item) => {
+function renderAppStoreGrid() {
+    const grid = document.getElementById('appstore-grid');
+    if (!grid) return;
+    const isAdmin = appStoreCache.isAdmin;
+    const canUninstall = appStoreCache.canUninstall;
+    const q = String(document.getElementById('appstore-search-input')?.value || '').trim().toLowerCase();
+    const cat = document.getElementById('appstore-category-filter')?.value || 'ALL';
+    const listings = appStoreCache.listings.filter((item) => {
+        if (cat !== 'ALL' && item.category !== cat) return false;
+        if (q && !(String(item.title || '') + ' ' + String(item.description || '') + ' ' + String(item.publisher_team || '')).toLowerCase().includes(q)) return false;
+        return true;
+    });
+    if (!listings.length) {
+        grid.innerHTML = '<div class="md:col-span-2 liquid-glass p-6 text-center text-sm text-slate-400">No matching App Store tools found.</div>';
+        return;
+    }
+    grid.innerHTML = '';
+    const flashId = appStoreLastInstalledListingId;
+    appStoreLastInstalledListingId = null;
+
+    listings.forEach((item) => {
             const isInstalled = Boolean(item.is_installed);
             const justFlashed = flashId !== null && Number(item.id) === Number(flashId);
             const card = document.createElement('div');
@@ -6003,7 +7101,7 @@ async function loadAppStoreListings(showToast = false) {
                 instBtn.addEventListener('click', () => installAppStoreListing(item.id, instBtn));
                 actions.appendChild(instBtn);
             }
-            if (item.is_owner && isAdmin) {
+            if (item.can_unpublish || (item.is_owner && isAdmin)) {
                 const delBtn = document.createElement('button');
                 delBtn.type = 'button';
                 delBtn.className = 'btn-glass px-2.5 py-1 text-[11px] text-slate-300 border-white/15';
@@ -6014,24 +7112,36 @@ async function loadAppStoreListings(showToast = false) {
             }
             header.appendChild(actions);
 
-            const iframe = document.createElement('iframe');
-            iframe.className = 'widget-iframe';
-            iframe.setAttribute('sandbox', 'allow-scripts');
-            iframe.setAttribute('title', item.title);
-            assignSandboxedAppSrcdoc(iframe, String(item.html || ''));
+            const previewSlot = document.createElement('div');
+            previewSlot.className = 'glass-well h-32 flex flex-col items-center justify-center gap-2 text-center p-3';
+            const previewBtn = document.createElement('button');
+            previewBtn.type = 'button';
+            previewBtn.className = 'btn-glass px-3 py-1.5 text-xs';
+            previewBtn.textContent = 'Load Sandboxed Preview';
+            previewBtn.addEventListener('click', () => {
+                const iframe = document.createElement('iframe');
+                iframe.className = 'widget-iframe';
+                iframe.setAttribute('sandbox', 'allow-scripts');
+                iframe.setAttribute('title', item.title);
+                assignSandboxedAppSrcdoc(iframe, String(item.html || ''));
+                previewSlot.replaceWith(iframe);
+            });
+            const previewHint = document.createElement('span');
+            previewHint.className = 'text-[10px] text-slate-400 font-mono-tech';
+            previewHint.textContent = 'Click title above to open fullscreen';
+            previewSlot.appendChild(previewBtn);
+            previewSlot.appendChild(previewHint);
 
             card.appendChild(header);
-            card.appendChild(iframe);
+            card.appendChild(previewSlot);
             grid.appendChild(card);
         });
-        if (showToast) showHubToast('App Store refreshed');
-    } catch (err) {
-        showHubToast(err.message || 'App Store unavailable', true);
-    }
 }
 
 async function publishToAppStore(e) {
     e.preventDefault();
+    const btn = document.getElementById('btn-publish-appstore');
+    if (btn) btn.disabled = true;
     const payload = {
         action: 'publish',
         title: document.getElementById('store-title-input').value.trim(),
@@ -6054,6 +7164,8 @@ async function publishToAppStore(e) {
         showHubToast('Encrypted tool published to App Store!');
     } catch (err) {
         showHubToast(err.message || 'Publish failed', true);
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 
@@ -6088,7 +7200,13 @@ async function installAppStoreListing(listingId, btnEl) {
 }
 
 async function uninstallAppStoreListing(listingId, title, btnEl, cardEl) {
-    if (!confirm(`Uninstall "${title}" from your team Dashboard?`)) return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Uninstall App',
+        message: `Uninstall "${title}" from your team Dashboard?`,
+        confirmLabel: 'Uninstall',
+        danger: true
+    });
+    if (!okConfirm) return;
     if (btnEl) {
         btnEl.disabled = true;
         btnEl.textContent = 'Removing...';
@@ -6122,7 +7240,13 @@ async function uninstallAppStoreListing(listingId, title, btnEl, cardEl) {
 }
 
 async function deleteAppStoreListing(listingId) {
-    if (!confirm('Remove this tool from the global App Store? Teams that already installed it will keep their copy.')) return;
+    const okConfirm = await openHubConfirmModal({
+        title: 'Unpublish Tool',
+        message: 'Remove this tool from the global App Store? Teams that already installed it will keep their copy.',
+        confirmLabel: 'Unpublish',
+        danger: true
+    });
+    if (!okConfirm) return;
     try {
         const res = await fetch(`/api/appstore?id=${encodeURIComponent(listingId)}`, { method: 'DELETE', headers: getAuthHeaders() });
         const data = await res.json();
@@ -6174,6 +7298,18 @@ window.addEventListener('DOMContentLoaded', () => {
     renderScoutControls();
     updateOfflineQueueBadge();
     renderDashboardHome();
+    const tcEditor = document.getElementById('teamcode-editor');
+    if (tcEditor) {
+        tcEditor.addEventListener('keydown', (e) => {
+            if (e.key === 'Tab' && !tcEditor.readOnly) {
+                e.preventDefault();
+                const start = tcEditor.selectionStart;
+                const end = tcEditor.selectionEnd;
+                tcEditor.value = tcEditor.value.slice(0, start) + '    ' + tcEditor.value.slice(end);
+                tcEditor.selectionStart = tcEditor.selectionEnd = start + 4;
+            }
+        });
+    }
     initOperatorAuth();
 });
 

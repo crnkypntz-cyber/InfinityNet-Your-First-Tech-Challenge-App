@@ -1,16 +1,19 @@
 // ============================================================================
 // CLOUDFLARE PAGES FUNCTION: /api/ftcscout
 // File: functions/api/ftcscout.js
-// Enhanced edge proxy for FTCScout.org REST API (supports 2026 rankings,
+// Enhanced edge proxy for FTCScout.org REST API (supports 2026+ rankings,
 // OPR percentiles, season W-L-T aggregation, and event participation).
 // ============================================================================
 
+import { methodNotAllowed } from '../_lib/shared.js';
+
 function jsonResponse(payload, status = 200) {
+    const cacheHeader = status === 200 ? 'public, max-age=120' : 'no-store';
     return new Response(JSON.stringify(payload), {
         status,
         headers: {
             'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': 'public, max-age=120'
+            'Cache-Control': cacheHeader
         }
     });
 }
@@ -22,47 +25,49 @@ async function fetchJsonSafe(url) {
         const res = await fetch(url, {
             headers: {
                 'Accept': 'application/json',
-                'User-Agent': 'InfinityNet-17034-ScoutingHub/3.0'
+                'User-Agent': 'InfinityNet-17034-ScoutingHub/3.1'
             },
-            // Never let a slow upstream hang the Function until the runtime kills it.
             signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
         });
-        if (!res.ok) {
-            return { ok: false, status: res.status, data: null };
-        }
+        if (!res.ok) return { ok: false, status: res.status, data: null };
         const type = res.headers.get('Content-Type') || '';
         if (!type.includes('json')) {
             return { ok: false, status: 502, data: null, error: 'Upstream returned non-JSON' };
         }
-        const data = await res.json();
-        return { ok: true, status: res.status, data };
+        return { ok: true, status: res.status, data: await res.json() };
     } catch (err) {
         return { ok: false, status: 502, data: null, error: err?.message || String(err) };
     }
 }
 
-// FTC seasons are named by the calendar year they start in (September).
 function currentFtcSeason(now = new Date()) {
     const year = now.getUTCFullYear();
     return now.getUTCMonth() >= 8 ? year : year - 1;
 }
 
-export async function onRequestGet(context) {
-    const url = new URL(context.request.url);
-    const teamRaw = String(url.searchParams.get('team') || '').replace(/[^\d]/g, '').slice(0, 6);
-    const defaultSeason = String(currentFtcSeason());
-    const seasonRaw = String(url.searchParams.get('season') || defaultSeason).replace(/[^\d]/g, '').slice(0, 4);
+function safeNum(val) {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : 0;
+}
 
-    if (!teamRaw || Number(teamRaw) <= 0) {
+async function handleGet(request) {
+    const url = new URL(request.url);
+    const teamRaw = String(url.searchParams.get('team') || '').trim();
+    if (!/^\d{1,6}$/.test(teamRaw) || Number(teamRaw) <= 0) {
         return jsonResponse({ error: 'Valid numeric ?team= parameter is required.' }, 400);
     }
+    const teamNumber = Number(teamRaw);
+    const teamLabel = String(teamNumber);
+
+    const defaultSeason = String(currentFtcSeason());
+    const seasonRaw = String(url.searchParams.get('season') || defaultSeason).replace(/[^\d]/g, '').slice(0, 4);
 
     const allowedSeasons = new Set();
     for (let y = Number(defaultSeason); y >= 2019; y--) allowedSeasons.add(String(y));
     const season = allowedSeasons.has(seasonRaw) ? seasonRaw : defaultSeason;
     const base = 'https://api.ftcscout.org/rest/v1';
 
-    const encodedTeam = encodeURIComponent(String(Number(teamRaw)));
+    const encodedTeam = encodeURIComponent(teamLabel);
     const encodedSeason = encodeURIComponent(season);
 
     const [teamRes, statsRes, eventsRes] = await Promise.all([
@@ -72,7 +77,7 @@ export async function onRequestGet(context) {
     ]);
 
     if (!teamRes.ok && teamRes.status === 404) {
-        return jsonResponse({ error: 'Team #' + teamRaw + ' was not found on FTCScout.' }, 404);
+        return jsonResponse({ error: 'Team #' + teamLabel + ' was not found on FTCScout.' }, 404);
     }
 
     if (!teamRes.ok && !statsRes.ok && !eventsRes.ok) {
@@ -91,14 +96,14 @@ export async function onRequestGet(context) {
 
     for (const ev of events) {
         if (ev && ev.stats) {
-            totalWins += Number(ev.stats.wins || 0);
-            totalLosses += Number(ev.stats.losses || 0);
-            totalTies += Number(ev.stats.ties || 0);
-            const r = Number(ev.stats.rank || 0);
+            totalWins += safeNum(ev.stats.wins);
+            totalLosses += safeNum(ev.stats.losses);
+            totalTies += safeNum(ev.stats.ties);
+            const r = safeNum(ev.stats.rank);
             if (r > 0 && (bestRank === null || r < bestRank)) {
                 bestRank = r;
             }
-            const hs = Number(ev.stats.highScore || ev.stats.maxScore || 0);
+            const hs = safeNum(ev.stats.highScore ?? ev.stats.maxScore);
             if (hs > highScore) highScore = hs;
         }
     }
@@ -107,7 +112,7 @@ export async function onRequestGet(context) {
     const winRate = totalGames > 0 ? Math.round(((totalWins + totalTies * 0.5) / totalGames) * 100) : null;
 
     return jsonResponse({
-        teamNumber: Number(teamRaw),
+        teamNumber,
         season: Number(season),
         profile: teamRes.ok ? teamRes.data : null,
         quickStats: statsRes.ok ? statsRes.data : null,
@@ -121,8 +126,15 @@ export async function onRequestGet(context) {
             highScore
         },
         statsNotice: !statsRes.ok
-            ? 'No official OPR rankings posted yet on FTCScout for Team #' + teamRaw + ' in the ' + season + ' season.'
+            ? 'No official OPR rankings posted yet on FTCScout for Team #' + teamLabel + ' in the ' + season + ' season.'
             : null,
         events
     });
+}
+
+export async function onRequest({ request }) {
+    if (request.method.toUpperCase() === 'GET') {
+        return handleGet(request);
+    }
+    return methodNotAllowed('GET');
 }

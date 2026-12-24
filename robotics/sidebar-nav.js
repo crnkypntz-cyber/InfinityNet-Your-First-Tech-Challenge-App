@@ -105,18 +105,35 @@
             });
         });
 
-        // Wrap switchHubTab so programmatic tab switches (dashboard chips, FRC links, AI) also update sidebar state
+        // Delegate clicks for data-teamops-tab buttons (strict-CSP safe)
+        document.querySelectorAll('[data-teamops-tab]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const tab = btn.getAttribute('data-teamops-tab');
+                if (tab && typeof window.switchHubTab === 'function') {
+                    window.switchHubTab(tab);
+                }
+            });
+        });
+
+        // Wrap switchHubTab so programmatic tab switches (dashboard chips, FRC links, team-ops, AI) also update sidebar state
         if (typeof window.switchHubTab === 'function' && !window.switchHubTab._sidebarWrapped) {
             const orig = window.switchHubTab;
             const wrapped = function (tab) {
                 const res = orig.apply(this, arguments);
                 syncTopbarTitle();
                 expandActiveTabGroup(state);
+                if (window.innerWidth < 1024) setDrawerOpen(false);
                 return res;
             };
             wrapped._sidebarWrapped = true;
             window.switchHubTab = wrapped;
         }
+
+        window.infinitySidebarNav = {
+            setDrawerOpen,
+            syncTopbarTitle,
+            expandActiveTabGroup: () => expandActiveTabGroup(state)
+        };
 
         expandActiveTabGroup(state);
         syncTopbarTitle();
