@@ -12,6 +12,7 @@ import {
     methodNotAllowed,
     readJson,
     mapDbError,
+    cleanFilename,
     checkRuntimeConfig,
     getAesKeys,
     encryptField,
@@ -38,21 +39,6 @@ function inferLanguage(filename, explicit) {
         cpp: 'cpp', cc: 'cpp', h: 'cpp', md: 'md', txt: 'text'
     };
     return map[ext] || 'text';
-}
-
-function cleanFilename(raw) {
-    const cleaned = String(raw || '')
-        .trim()
-        .replace(/[^\w.\-\/ ]+/g, '_')
-        .replace(/\.{2,}/g, '.')
-        .replace(/^\/+|\/+$/g, '')
-        .replace(/\/{2,}/g, '/')
-        .trim()
-        .slice(0, 120);
-    if (!cleaned || cleaned === '.' || cleaned === '..' || !/[A-Za-z0-9]/.test(cleaned)) {
-        return '';
-    }
-    return cleaned;
 }
 
 async function getCollaborators(env, fileId, groupId, keysByVersion) {
@@ -246,21 +232,24 @@ async function handlePost(request, env) {
         const nextRev = Number(file.revision) + 1;
         const note = `Restored from v${targetRev}`;
 
-        const upd = await env.DB.prepare(
-            `UPDATE team_code_files
-             SET content_ciphertext = ?, revision = ?, last_edited_by_user_id = ?,
-                 encryption_key_version = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-             WHERE id = ? AND group_id = ? AND revision = ?`
-        ).bind(newCt, nextRev, session.user_id, activeVersion, fileId, session.group_id, file.revision).run();
+        const [upd] = await env.DB.batch([
+            env.DB.prepare(
+                `UPDATE team_code_files
+                 SET content_ciphertext = ?, revision = ?, last_edited_by_user_id = ?,
+                     encryption_key_version = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                 WHERE id = ? AND group_id = ? AND revision = ?`
+            ).bind(newCt, nextRev, session.user_id, activeVersion, fileId, session.group_id, file.revision),
+            env.DB.prepare(
+                `INSERT INTO team_code_versions (file_id, group_id, revision, content_ciphertext, commit_note, author_user_id, encryption_key_version)
+                 SELECT id, group_id, ?, ?, ?, ?, ?
+                 FROM team_code_files
+                 WHERE id = ? AND group_id = ? AND revision = ? AND last_edited_by_user_id = ?`
+            ).bind(nextRev, newCt, note, session.user_id, activeVersion, fileId, session.group_id, nextRev, session.user_id)
+        ]);
 
-        if (!upd.meta?.changes) {
+        if (!upd?.meta?.changes) {
             return json({ error: 'Concurrent edit detected while restoring. Refresh and try again.' }, { status: 409 });
         }
-
-        await env.DB.prepare(
-            `INSERT INTO team_code_versions (file_id, group_id, revision, content_ciphertext, commit_note, author_user_id, encryption_key_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
-        ).bind(fileId, session.group_id, nextRev, newCt, note, session.user_id, activeVersion).run();
 
         return json({ ok: true, revision: nextRev, content: plain, commit_note: note });
     }
@@ -323,6 +312,9 @@ async function handlePost(request, env) {
          ) VALUES (?, ?, ?, ?, 1, ?, ?, ?)`
     ).bind(session.group_id, filename, language, ct, session.user_id, session.user_id, activeVersion).run();
     const fileId = Number(inserted.meta?.last_row_id);
+    if (!Number.isInteger(fileId) || fileId <= 0) {
+        return json({ error: 'Could not create TeamCode file.' }, { status: 500 });
+    }
 
     await env.DB.prepare(
         `INSERT INTO team_code_versions (file_id, group_id, revision, content_ciphertext, commit_note, author_user_id, encryption_key_version)
@@ -391,15 +383,23 @@ async function handlePut(request, env) {
     const language = parsed.data.language ? inferLanguage(file.filename, parsed.data.language) : file.language;
     const ct = await encryptField(content, activeAesKey, { keyVersion: activeVersion, aad });
 
-    const upd = await env.DB.prepare(
-        `UPDATE team_code_files
-         SET content_ciphertext = ?, language = ?, revision = ?,
-             last_edited_by_user_id = ?, encryption_key_version = ?,
-             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-         WHERE id = ? AND group_id = ? AND revision = ?`
-    ).bind(ct, language, nextRev, session.user_id, activeVersion, fileId, session.group_id, file.revision).run();
+    const [upd] = await env.DB.batch([
+        env.DB.prepare(
+            `UPDATE team_code_files
+             SET content_ciphertext = ?, language = ?, revision = ?,
+                 last_edited_by_user_id = ?, encryption_key_version = ?,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ? AND group_id = ? AND revision = ?`
+        ).bind(ct, language, nextRev, session.user_id, activeVersion, fileId, session.group_id, file.revision),
+        env.DB.prepare(
+            `INSERT INTO team_code_versions (file_id, group_id, revision, content_ciphertext, commit_note, author_user_id, encryption_key_version)
+             SELECT id, group_id, ?, ?, ?, ?, ?
+             FROM team_code_files
+             WHERE id = ? AND group_id = ? AND revision = ? AND last_edited_by_user_id = ?`
+        ).bind(nextRev, ct, commitNote, session.user_id, activeVersion, fileId, session.group_id, nextRev, session.user_id)
+    ]);
 
-    if (!upd.meta?.changes) {
+    if (!upd?.meta?.changes) {
         const latest = await env.DB.prepare(
             `SELECT f.revision, f.content_ciphertext, u.username AS edited_by_username, u.username_ciphertext AS edited_by_ct
              FROM team_code_files f
@@ -416,11 +416,6 @@ async function handlePut(request, env) {
             latest_editor: editor
         }, { status: 409 });
     }
-
-    await env.DB.prepare(
-        `INSERT INTO team_code_versions (file_id, group_id, revision, content_ciphertext, commit_note, author_user_id, encryption_key_version)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(fileId, session.group_id, nextRev, ct, commitNote, session.user_id, activeVersion).run();
 
     return json({ ok: true, id: fileId, revision: nextRev, language, commit_note: commitNote });
 }

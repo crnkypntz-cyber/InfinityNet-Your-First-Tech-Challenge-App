@@ -177,6 +177,14 @@ async function handleDelete(request, env, url) {
     ).bind(id, session.group_id).first();
     if (!existing) return json({ error: 'Event not found.' }, { status: 404 });
 
+    const canDelete = existing.created_by_user_id === null ||
+        existing.created_by_user_id === undefined ||
+        Number(existing.created_by_user_id) === Number(session.user_id) ||
+        ['CAPTAIN', 'ADMIN'].includes(session.role);
+    if (!canDelete) {
+        return json({ error: 'Only the event creator, a CAPTAIN, or an ADMIN can delete this event.' }, { status: 403 });
+    }
+
     const res = await env.DB.prepare(
         `DELETE FROM team_calendar_events WHERE id = ? AND group_id = ?`
     ).bind(id, session.group_id).run();

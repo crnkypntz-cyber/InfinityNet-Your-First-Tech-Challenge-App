@@ -242,6 +242,16 @@ async function handlePatch(request, env) {
     ).bind(id, session.group_id).first();
     if (!existing) return json({ error: 'Note not found.' }, { status: 404 });
 
+    const isLeader = ['CAPTAIN', 'ADMIN'].includes(session.role);
+    const isAuthor = Number(existing.created_by_user_id) === Number(session.user_id);
+    if (!isAuthor && !isLeader) {
+        return json({ error: 'Only the note author, a CAPTAIN, or an ADMIN can edit this note.' }, { status: 403 });
+    }
+    const wantsPinChange = typeof parsed.data.pinned === 'boolean' && (parsed.data.pinned ? 1 : 0) !== Number(existing.pinned);
+    if (wantsPinChange && !isLeader) {
+        return json({ error: 'Only Team Captains and Admins can pin or unpin FRC notes.' }, { status: 403 });
+    }
+
     const pinned = typeof parsed.data.pinned === 'boolean'
         ? (parsed.data.pinned ? 1 : 0)
         : existing.pinned;

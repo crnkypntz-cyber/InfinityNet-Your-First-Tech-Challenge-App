@@ -316,10 +316,16 @@ async function handleMePost(request, env) {
                 .run();
         }
         if (isFirstMember && newJoinCodeCt && newJoinCodeBidx) {
-            await env.DB.prepare(
+            const claimRes = await env.DB.prepare(
                 `UPDATE teams SET join_code_ciphertext = ?, join_code_blind_index = ?
                  WHERE id = ? AND join_code_blind_index IS NULL`
             ).bind(newJoinCodeCt, newJoinCodeBidx, groupId).run();
+            if (Number(claimRes.meta?.changes || 0) === 0) {
+                return json(
+                    { error: 'This group was just claimed by another ADMIN. Refresh and register using the Group Join Code.' },
+                    { status: 409 }
+                );
+            }
         }
 
         const encryptedEmail = await encryptField(syntheticEmail, activeAesKey, {
@@ -367,16 +373,19 @@ async function handleMePost(request, env) {
                 return json({ error: 'Account insert did not return a valid user ID.' }, { status: 500 });
             }
 
-            // Guard against concurrent first-member race: only the lowest user ID keeps auto-ADMIN.
+            // Guard against concurrent first-member race: never let an unverified racer bypass the join code.
             if (isFirstMember) {
                 const earlier = await env.DB.prepare(
                     `SELECT id FROM users WHERE group_id = ? AND id < ? LIMIT 1`
                 ).bind(groupId, userId).first();
                 if (earlier) {
-                    role = 'MEMBER';
-                    await env.DB.prepare(`UPDATE users SET role = 'MEMBER' WHERE id = ? AND group_id = ?`)
+                    await env.DB.prepare(`DELETE FROM users WHERE id = ? AND group_id = ?`)
                         .bind(userId, groupId)
                         .run();
+                    return json(
+                        { error: 'This group was just claimed by another ADMIN. Register again using the Group Join Code.' },
+                        { status: 409 }
+                    );
                 }
             }
 
@@ -638,7 +647,7 @@ async function handleMePost(request, env) {
         const { session, response } = await requireAuth(request, env);
         if (response) return response;
         const { results } = await env.DB.prepare(
-            `SELECT id, COALESCE(device_label, '') AS device_label, created_at, expires_at, last_used_at
+            `SELECT id, COALESCE(device_label, '') AS device_label, created_at, expires_at, COALESCE(last_used_at, created_at) AS last_used_at
              FROM sessions
              WHERE user_id = ? AND group_id = ? AND revoked_at IS NULL
                AND expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
@@ -648,6 +657,7 @@ async function handleMePost(request, env) {
             id: s.id,
             device_label: s.device_label || 'Browser session',
             created_at: s.created_at,
+            last_used_at: s.last_used_at || s.created_at,
             expires_at: s.expires_at,
             is_current: s.id === session.session_id
         }));
@@ -928,7 +938,7 @@ async function fetchAccessibleMessage(env, id, session) {
                 u.username AS author_username, u.username_ciphertext AS author_username_ct,
                 u.role AS author_role,
                 m.body_ciphertext AS body, m.is_pinned, m.reactions_json,
-                m.poll_ciphertext AS poll_json, m.edited_at
+                m.poll_ciphertext AS poll_json, m.edited_at, COALESCE(m.is_ai_message, 0) AS is_ai_message
          FROM messages m
          JOIN users u ON u.id = m.author_user_id
          WHERE m.id = ?`
@@ -966,7 +976,7 @@ async function handleMessagesGet(request, env, url) {
                     m.body_ciphertext AS body, m.reply_to_id,
                     m.reply_preview_ciphertext AS reply_preview,
                     m.is_pinned, m.reactions_json,
-                    m.poll_ciphertext AS poll_json, m.edited_at, m.created_at
+                    m.poll_ciphertext AS poll_json, m.edited_at, COALESCE(m.is_ai_message, 0) AS is_ai_message, m.created_at
              FROM messages m
              JOIN users u ON u.id = m.author_user_id
              WHERE m.scope = 'group' AND m.group_id = ? AND m.channel = ?
@@ -984,7 +994,7 @@ async function handleMessagesGet(request, env, url) {
                     m.body_ciphertext AS body, m.reply_to_id,
                     m.reply_preview_ciphertext AS reply_preview,
                     m.is_pinned, m.reactions_json,
-                    m.poll_ciphertext AS poll_json, m.edited_at, m.created_at
+                    m.poll_ciphertext AS poll_json, m.edited_at, COALESCE(m.is_ai_message, 0) AS is_ai_message, m.created_at
              FROM messages m
              JOIN users u ON u.id = m.author_user_id
              WHERE m.scope = 'captain' AND m.group_id = ?
@@ -1002,7 +1012,7 @@ async function handleMessagesGet(request, env, url) {
                     m.body_ciphertext AS body, m.reply_to_id,
                     m.reply_preview_ciphertext AS reply_preview,
                     m.is_pinned, m.reactions_json,
-                    m.poll_ciphertext AS poll_json, m.edited_at, m.created_at
+                    m.poll_ciphertext AS poll_json, m.edited_at, COALESCE(m.is_ai_message, 0) AS is_ai_message, m.created_at
              FROM messages m
              JOIN users u ON u.id = m.author_user_id
              WHERE m.scope = 'public'
@@ -1092,9 +1102,14 @@ async function handleMessagesPost(request, env) {
         if (DEFAULT_CHANNEL_NAMES.has(name.toLowerCase())) {
             return json({ error: 'Default channels cannot be deleted.' }, { status: 400 });
         }
-        await env.DB.prepare(
-            `DELETE FROM chat_channels WHERE group_id = ? AND name = ? COLLATE NOCASE`
-        ).bind(session.group_id, name).run();
+        await env.DB.batch([
+            env.DB.prepare(
+                `DELETE FROM messages WHERE group_id = ? AND scope = 'group' AND channel = ? COLLATE NOCASE`
+            ).bind(session.group_id, name),
+            env.DB.prepare(
+                `DELETE FROM chat_channels WHERE group_id = ? AND name = ? COLLATE NOCASE`
+            ).bind(session.group_id, name)
+        ]);
         const channels = await fetchMergedChannels(env, session.group_id);
         await writeAuditLog(env, session, 'channel_deleted', `@${session.username} deleted custom channel ${name}.`);
         return json({ ok: true, deleted_channel: name, channels });
@@ -1179,7 +1194,7 @@ async function handleMessagesPost(request, env) {
                 );
                 validReplyToId = target.id;
                 replyPreviewPlain = `@${target.author_username}: ${targetBody.slice(0, 80)}`;
-                if (targetBody.startsWith('[GROQ AI]')) {
+                if (Number(target.is_ai_message) === 1) {
                     isReplyToGroq = true;
                     priorAssistantContext = targetBody.replace(/^\[GROQ AI\]\s*/, '').slice(0, 500);
                 }
@@ -1499,10 +1514,10 @@ async function handleMessagesPost(request, env) {
                         `INSERT INTO messages (
                             group_id, scope, channel, author_user_id,
                             body_ciphertext, reply_to_id, reply_preview_ciphertext,
-                            is_pinned, reactions_json, poll_ciphertext, encryption_key_version
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '{}', NULL, ?)`
+                            is_pinned, reactions_json, poll_ciphertext, is_ai_message, encryption_key_version
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '{}', NULL, 1, ?)`
                     ).bind(session.group_id, scope, channel, session.user_id, replyCt, msgId, replyPreviewCt, activeVersion).run();
-                    groqReply = { id: rIns.meta?.last_row_id ?? null, body: clippedReply };
+                    groqReply = { id: rIns.meta?.last_row_id ?? null, body: clippedReply, is_ai_message: true };
                 }
             }
 

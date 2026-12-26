@@ -20,7 +20,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
 
     <!-- Shared Liquid Glass Stylesheet -->
-    <link rel="stylesheet" href="/styles.css?v=20261224a">
+    <link rel="stylesheet" href="/styles.css?v=20261225a">
 </head>
 <body class="hacker-glass-body flex flex-col">
     <div class="fx-aurora" aria-hidden="true">
@@ -1348,7 +1348,7 @@
                                 <button type="button" onmousedown="event.preventDefault(); execDocCmd('undo')" class="btn-glass px-2 py-1" title="Undo">&#8630;</button>
                                 <button type="button" onmousedown="event.preventDefault(); execDocCmd('redo')" class="btn-glass px-2 py-1" title="Redo">&#8631;</button>
                                 <span class="w-px h-5 bg-white/10 mx-0.5"></span>
-                                <select onchange="execDocBlock(this.value); this.value='p';" class="input-glass h-7 px-1.5 text-[11px] w-auto" style="width:auto;" title="Text style">
+                                <select id="nb-block-style-select" name="nb_block_style" aria-label="Notebook text style" onchange="execDocBlock(this.value); this.value='p';" class="input-glass h-7 px-1.5 text-[11px] w-auto" style="width:auto;" title="Text style">
                                     <option value="p">Normal</option>
                                     <option value="h1">Heading 1</option>
                                     <option value="h2">Heading 2</option>
@@ -1416,7 +1416,7 @@
                     <button type="button" onclick="portfolioUndo()" class="btn-glass px-2.5 py-1.5 text-xs" title="Undo">&#8630;</button>
                     <button type="button" onclick="portfolioRedo()" class="btn-glass px-2.5 py-1.5 text-xs" title="Redo">&#8631;</button>
                     <button type="button" onclick="createNewPortfolioDeck()" class="btn-glass px-3 py-1.5 text-xs">+ New Deck</button>
-                    <select onchange="addPortfolioTemplateSlide(this.value); this.value='';" class="input-glass h-8 px-2 text-xs font-mono-tech" style="width:auto;" title="Add slide from template">
+                    <select id="portfolio-template-select" name="portfolio_template" aria-label="Add slide from template" onchange="addPortfolioTemplateSlide(this.value); this.value='';" class="input-glass h-8 px-2 text-xs font-mono-tech" style="width:auto;" title="Add slide from template">
                         <option value="">+ Template</option>
                         <option value="cover">Cover Slide</option>
                         <option value="problem-solution">Problem &rarr; Solution</option>
@@ -1429,7 +1429,7 @@
                     <button type="button" onclick="exportPortfolioPdf()" class="btn-glass px-3 py-1.5 text-xs" title="Export deck as 16:9 PDF">PDF</button>
                     <button type="button" onclick="exportPortfolioJson()" class="btn-glass px-2.5 py-1.5 text-xs" title="Download deck JSON">JSON</button>
                     <label class="btn-glass px-2.5 py-1.5 text-xs cursor-pointer" title="Import deck JSON">
-                        Import<input type="file" accept=".json,application/json" onchange="importPortfolioJson(this.files[0]); this.value='';" class="hidden">
+                        Import<input id="portfolio-import-json-input" name="portfolio_import_json" aria-label="Import portfolio JSON" type="file" accept=".json,application/json" onchange="importPortfolioJson(this.files[0]); this.value='';" class="hidden">
                     </label>
                     <button type="button" onclick="openPortfolioPresenter()" class="btn-glass px-3 py-1.5 text-xs border-emerald-400/50 text-emerald-200"><svg class="w-3 h-3 inline-block" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4l15 8-15 8z"/></svg> Present</button>
                     <button type="button" onclick="deleteCurrentPortfolioDeck()" class="btn-glass px-2.5 py-1.5 text-xs text-rose-300 border-rose-400/40">Delete</button>
@@ -1858,7 +1858,7 @@
                     <button type="button" onclick="exportLocalWidgetsJson()" class="btn-glass px-3 py-2 text-xs">Export JSON</button>
                     <label class="btn-glass px-3 py-2 text-xs cursor-pointer">
                         Import JSON
-                        <input type="file" class="hidden" accept=".json,application/json" onchange="importLocalWidgetsJson(event)">
+                        <input id="widget-import-json-input" name="widget_import_json" aria-label="Import widgets JSON" type="file" class="hidden" accept=".json,application/json" onchange="importLocalWidgetsJson(event)">
                     </label>
                     <button type="button" onclick="toggleWidgetBuilder(true)" class="btn-neon px-3.5 py-2 text-xs">+ Add Widget</button>
                 </div>
@@ -2132,8 +2132,8 @@
                     <form id="sec-pw-form" class="border-t border-white/10 pt-3 space-y-2">
                         <div class="font-mono-tech text-[10px] text-emerald-300 uppercase">Change Primary Password</div>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <input type="password" id="sec-cur-pw" minlength="4" maxlength="128" required placeholder="Current primary password" class="input-glass h-9 px-3 text-xs">
-                            <input type="password" id="sec-new-pw" minlength="8" maxlength="128" required placeholder="New password (min 8 chars)" class="input-glass h-9 px-3 text-xs">
+                            <input type="password" id="sec-cur-pw" name="current_password" autocomplete="current-password" aria-label="Current primary password" minlength="4" maxlength="128" required placeholder="Current primary password" class="input-glass h-9 px-3 text-xs">
+                            <input type="password" id="sec-new-pw" name="new_password" autocomplete="new-password" aria-label="New primary password" minlength="8" maxlength="128" required placeholder="New password (min 8 chars)" class="input-glass h-9 px-3 text-xs">
                         </div>
                         <button type="submit" class="btn-glass px-3.5 py-1.5 text-xs">Update Password &amp; Sign Out Other Devices</button>
                     </form>
@@ -2141,9 +2141,9 @@
                     <form id="sec-2fa-form" class="border-t border-white/10 pt-3 space-y-2">
                         <div class="font-mono-tech text-[10px] text-emerald-300 uppercase">Change 2FA Security Password</div>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <input type="password" id="sec-2fa-cur-pw" minlength="4" maxlength="128" required placeholder="Primary password" class="input-glass h-9 px-3 text-xs">
-                            <input type="password" id="sec-2fa-cur-code" maxlength="128" placeholder="Current 2FA (if set)" class="input-glass h-9 px-3 text-xs">
-                            <input type="password" id="sec-2fa-new-code" minlength="8" maxlength="128" required placeholder="New 2FA (min 8)" class="input-glass h-9 px-3 text-xs">
+                            <input type="password" id="sec-2fa-cur-pw" name="current_password_for_2fa" autocomplete="current-password" aria-label="Current primary password for 2FA update" minlength="4" maxlength="128" required placeholder="Primary password" class="input-glass h-9 px-3 text-xs">
+                            <input type="password" id="sec-2fa-cur-code" name="current_2fa_password" autocomplete="off" aria-label="Current 2FA security password" maxlength="128" placeholder="Current 2FA (if set)" class="input-glass h-9 px-3 text-xs">
+                            <input type="password" id="sec-2fa-new-code" name="new_2fa_password" autocomplete="new-password" aria-label="New 2FA security password" minlength="8" maxlength="128" required placeholder="New 2FA (min 8)" class="input-glass h-9 px-3 text-xs">
                         </div>
                         <button type="submit" class="btn-glass px-3.5 py-1.5 text-xs">Update 2FA Password</button>
                     </form>
@@ -2707,7 +2707,7 @@
     <!-- FULL-SCREEN INFINITY NET SIGN-IN & SIGN-UP EXPERIENCE               -->
     <!-- =================================================================== -->
     <!-- Reusable Accessible Confirm / Prompt Modal -->
-    <div id="hub-confirm-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="hub-confirm-title">
+    <div id="hub-confirm-modal" class="hidden fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="hub-confirm-title">
         <div class="liquid-glass max-w-md w-full p-5 space-y-4 border-emerald-400/35 shadow-2xl">
             <h3 id="hub-confirm-title" class="font-mono-tech text-sm font-extrabold neon-text uppercase">Confirm Action</h3>
             <p id="hub-confirm-message" class="text-xs sm:text-sm text-slate-200 leading-relaxed"></p>
@@ -2719,7 +2719,7 @@
         </div>
     </div>
 
-    <div id="onboarding-modal" class="hidden fixed inset-0 z-50 auth-fullscreen-backdrop" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div id="onboarding-modal" class="hidden fixed inset-0 z-[55] auth-fullscreen-backdrop" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
         <div class="auth-grid-overlay min-h-[100dvh] w-full flex items-center justify-center p-4 sm:p-8 lg:p-12">
             <div class="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
                 <!-- Left Hero Pitch -->
@@ -2856,15 +2856,15 @@
     </div>
 
     <!-- Floating Toast Notifications -->
-    <div id="hub-toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+    <div id="hub-toast-container" class="fixed bottom-4 right-4 z-[70] flex flex-col gap-2 pointer-events-none"></div>
 
     <!-- Robotics Hub Client Logic -->
-    <script src="/robotics/app.js?v=20261224a"></script>
+    <script src="/robotics/app.js?v=20261225a"></script>
     <!-- FRC Upgrade Module: Pit Kiosk DnD, Quick FRC Notes, FRC Stats Lookup -->
-    <script src="/robotics/frc-upgrade.js?v=20261224a"></script>
+    <script src="/robotics/frc-upgrade.js?v=20261225a"></script>
     <!-- Left Sidebar Navigation: Collapsible Sub-Menus & Mobile Drawer -->
-    <script src="/robotics/sidebar-nav.js?v=20261224a"></script>
+    <script src="/robotics/sidebar-nav.js?v=20261225a"></script>
     <!-- Team Operations Module: Tasks, Build Hours, Inventory, Security & Admin -->
-    <script src="/robotics/team-ops.js?v=20261224a"></script>
+    <script src="/robotics/team-ops.js?v=20261225a"></script>
 </body>
 </html>

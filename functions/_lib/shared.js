@@ -123,6 +123,21 @@ export function cleanString(value, maxLen = 500) {
     return value.replace(/\r\n/g, '\n').trim().slice(0, maxLen);
 }
 
+export function cleanFilename(raw) {
+    const cleaned = String(raw || '')
+        .trim()
+        .replace(/[^\w.\-\/ ]+/g, '_')
+        .replace(/\.{2,}/g, '.')
+        .replace(/^\/+|\/+$/g, '')
+        .replace(/\/{2,}/g, '/')
+        .trim()
+        .slice(0, 120);
+    if (!cleaned || cleaned === '.' || cleaned === '..' || !/[A-Za-z0-9]/.test(cleaned)) {
+        return '';
+    }
+    return cleaned;
+}
+
 export function isValidTeamId(value) {
     return /^[A-Z0-9_-]{2,20}$/.test(String(value || ''));
 }
@@ -219,49 +234,75 @@ const ALLOWED_HTML_TAGS = new Set([
 
 export function sanitizeRichHtml(raw, maxLen = 32_000) {
     if (typeof raw !== 'string') return { html: '', tooLong: false };
-    let html = raw
-        .replace(/<\s*(script|style|iframe|object|embed|svg|math|form|input|button|textarea|select)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
-        .replace(/<\s*(script|style|iframe|object|embed|svg|math|form|input|button|textarea|select)[^>]*\/?>/gi, '')
-        .replace(/<!--[\s\S]*?-->/g, '');
+    const stripOnce = (input) => {
+        let out = input
+            .replace(/<!--[\s\S]*?-->/g, '')
+            .replace(/<\s*(script|style|iframe|object|embed|svg|math|form|input|button|textarea|select)(?:\s[^>]*)?>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+            .replace(/<\s*(script|style|iframe|object|embed|svg|math|form|input|button|textarea|select)(?:\s[^>]*)?\/?>/gi, '');
 
-    html = html.replace(/<\/?([a-zA-Z0-9-]+)([^>]*)>/g, (match, tagName, attrs) => {
-        const tag = tagName.toLowerCase();
-        if (!ALLOWED_HTML_TAGS.has(tag)) return '';
-        if (match.startsWith('</')) return `</${tag}>`;
-        if (tag === 'br' || tag === 'hr') return `<${tag}>`;
-
-        const kept = [];
-        if (tag === 'a') {
-            const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-            const href = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '').trim();
-            if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
-                const safeHref = href.replace(/"/g, '&quot;');
-                kept.push(`href="${safeHref}"`, 'target="_blank"', 'rel="noopener noreferrer"');
+        const tagReplacer = (dropUnbalanced) => (match, tagName, attrs) => {
+            const tag = tagName.toLowerCase();
+            if (!ALLOWED_HTML_TAGS.has(tag)) return '';
+            if (match.startsWith('</')) return `</${tag}>`;
+            if (dropUnbalanced) {
+                const dq = (attrs.match(/"/g) || []).length;
+                const sq = (attrs.match(/'/g) || []).length;
+                if (dq % 2 === 1 || sq % 2 === 1) return '';
             }
-        }
-        const styleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-        if (styleMatch) {
-            const rawStyle = styleMatch[1] ?? styleMatch[2] ?? '';
-            const safeDecls = [];
-            for (const part of rawStyle.split(';')) {
-                const idx = part.indexOf(':');
-                if (idx === -1) continue;
-                const prop = part.slice(0, idx).trim().toLowerCase();
-                const v = part.slice(idx + 1).trim();
-                if (!prop || !v) continue;
-                if (prop === 'text-align' && /^(left|center|right|justify)$/i.test(v)) {
-                    safeDecls.push(`text-align: ${v.toLowerCase()}`);
-                } else if (
-                    (prop === 'color' || prop === 'background-color') &&
-                    /^(#[0-9a-f]{3,8}|rgba?\([0-9.,\s%]+\)|[a-z]{3,20})$/i.test(v)
+            if (tag === 'br' || tag === 'hr') return `<${tag}>`;
+
+            const kept = [];
+            if (tag === 'a') {
+                const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/i);
+                const href = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '').trim();
+                if (
+                    (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) &&
+                    !/[\s\x00-\x1F\x7F<>]/.test(href)
                 ) {
-                    safeDecls.push(`${prop}: ${v}`);
+                    const safeHref = href
+                        .replace(/&(?!(?:amp|lt|gt|quot|#39);)/gi, '&amp;')
+                        .replace(/"/g, '&quot;')
+                        .replace(/'/g, '&#39;')
+                        .replace(/</g, '&lt;')
+                        .replace(/>/g, '&gt;');
+                    kept.push(`href="${safeHref}"`, 'target="_blank"', 'rel="noopener noreferrer"');
                 }
             }
-            if (safeDecls.length) kept.push(`style="${safeDecls.join('; ')}"`);
-        }
-        return kept.length ? `<${tag} ${kept.join(' ')}>` : `<${tag}>`;
-    });
+            const styleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+            if (styleMatch) {
+                const rawStyle = styleMatch[1] ?? styleMatch[2] ?? '';
+                const safeDecls = [];
+                for (const part of rawStyle.split(';')) {
+                    const idx = part.indexOf(':');
+                    if (idx === -1) continue;
+                    const prop = part.slice(0, idx).trim().toLowerCase();
+                    const v = part.slice(idx + 1).trim();
+                    if (!prop || !v) continue;
+                    if (prop === 'text-align' && /^(left|center|right|justify)$/i.test(v)) {
+                        safeDecls.push(`text-align: ${v.toLowerCase()}`);
+                    } else if (
+                        (prop === 'color' || prop === 'background-color') &&
+                        /^(#[0-9a-f]{3,8}|rgba?\([0-9.,\s%]+\)|[a-z]{3,20})$/i.test(v)
+                    ) {
+                        safeDecls.push(`${prop}: ${v}`);
+                    }
+                }
+                if (safeDecls.length) kept.push(`style="${safeDecls.join('; ')}"`);
+            }
+            return kept.length ? `<${tag} ${kept.join(' ')}>` : `<${tag}>`;
+        };
+
+        out = out.replace(/<\/?([a-zA-Z0-9-]+)((?:"[^"]*"|'[^']*'|[^'">])*)>/g, tagReplacer(false));
+        out = out.replace(/<\/?([a-zA-Z0-9-]+)([^>]*)>/g, tagReplacer(true));
+        return out;
+    };
+
+    let html = raw;
+    for (let pass = 0; pass < 3; pass++) {
+        const next = stripOnce(html);
+        if (next === html) break;
+        html = next;
+    }
 
     if (html.length > maxLen) {
         return { html: '', tooLong: true };
@@ -734,6 +775,7 @@ export async function ensureCoreSchema(env) {
             reactions_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(reactions_json) AND json_type(reactions_json) = 'object'),
             poll_ciphertext TEXT DEFAULT NULL CHECK (poll_ciphertext IS NULL OR poll_ciphertext GLOB 'v[0-9]*:*:*'),
             edited_at TEXT DEFAULT NULL,
+            is_ai_message INTEGER NOT NULL DEFAULT 0 CHECK (is_ai_message IN (0, 1)),
             encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
         )`,
@@ -791,6 +833,7 @@ export async function ensureCoreSchema(env) {
     await safeAddColumn(db, 'sessions', 'last_used_at TEXT DEFAULT NULL');
 
     await safeAddColumn(db, 'messages', 'edited_at TEXT DEFAULT NULL');
+    await safeAddColumn(db, 'messages', 'is_ai_message INTEGER NOT NULL DEFAULT 0');
     await safeAddColumn(db, 'scouting_logs', 'updated_at TEXT DEFAULT NULL');
 
     // Ensure all core indexes exist (including on legacy upgraded DBs)
@@ -866,6 +909,7 @@ const MODULE_DDL = {
             notes_ciphertext TEXT DEFAULT NULL CHECK (notes_ciphertext IS NULL OR notes_ciphertext GLOB 'v[0-9]*:*:*'),
             requester_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
             approved_by_user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
+            imported_to_inventory_at TEXT DEFAULT NULL,
             encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
@@ -999,7 +1043,8 @@ const MODULE_DDL = {
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
             UNIQUE(group_id, widget_id)
         )`,
-        `CREATE INDEX IF NOT EXISTS idx_team_app_installs_group_listing ON team_app_installs(group_id, listing_id)`
+        `CREATE INDEX IF NOT EXISTS idx_team_app_installs_group_listing ON team_app_installs(group_id, listing_id)`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_team_app_installs_unique ON team_app_installs(group_id, listing_id)`
     ],
     frc_notes: [
         `CREATE TABLE IF NOT EXISTS frc_notes (
@@ -1066,7 +1111,8 @@ const MODULE_DDL = {
             encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
         )`,
-        `CREATE INDEX IF NOT EXISTS idx_team_attendance_group_date ON team_attendance(group_id, session_date DESC, id DESC)`
+        `CREATE INDEX IF NOT EXISTS idx_team_attendance_group_date ON team_attendance(group_id, session_date DESC, id DESC)`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_one_active ON team_attendance(group_id, user_id) WHERE status = 'ACTIVE'`
     ],
     inventory: [
         `CREATE TABLE IF NOT EXISTS team_inventory (
@@ -1122,6 +1168,9 @@ export async function ensureModuleTables(env, moduleKey) {
         } else {
             await db.prepare(sql).run();
         }
+    }
+    if (moduleKey === 'requisitions') {
+        await safeAddColumn(db, 'requisitions', 'imported_to_inventory_at TEXT DEFAULT NULL');
     }
     set.add(moduleKey);
 }
@@ -1186,7 +1235,7 @@ export async function backfillEncryptedUsernames(env) {
                     row.username_ciphertext,
                     keysByVersion
                 );
-                if (!plain || plain === 'operator') continue;
+                if (!plain || /^enc_\d+$/i.test(plain)) continue;
                 const blindIndex = await computeUsernameBlindIndex(row.group_id, plain, hmacKey);
                 await env.DB.prepare(
                     `UPDATE users
@@ -1281,7 +1330,7 @@ export async function getSession(request, env) {
     await ensureCoreSchema(env);
     const tokenHash = await sha256Hex(token);
     const user = await env.DB.prepare(
-        `SELECT s.id AS session_id, u.id, u.group_id, u.username, u.username_ciphertext,
+        `SELECT s.id AS session_id, s.last_used_at, u.id, u.group_id, u.username, u.username_ciphertext,
                 u.role, u.second_password_hash,
                 COALESCE(u.is_active, 1) AS is_active,
                 COALESCE(u.subteam, '') AS subteam,
@@ -1297,6 +1346,17 @@ export async function getSession(request, env) {
         .first();
 
     if (!user) return null;
+
+    const lastUsedMs = user.last_used_at ? Date.parse(user.last_used_at) : 0;
+    if (!Number.isFinite(lastUsedMs) || Date.now() - lastUsedMs > 15 * 60 * 1000) {
+        try {
+            await env.DB.prepare(
+                `UPDATE sessions SET last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`
+            ).bind(user.session_id).run();
+        } catch {
+            // Non-fatal
+        }
+    }
 
     const { keysByVersion } = await getAesKeys(env);
     const username = await resolveUsername(user.group_id, user.username, user.username_ciphertext, keysByVersion);

@@ -152,15 +152,27 @@ async function handlePost(request, env) {
         ).bind(session.group_id, title, description, widgetCat, item.accent || '#10b981', teamHtmlCt, session.user_id, activeVersion).run();
 
         const widgetId = Number(ins.meta?.last_row_id);
-        await env.DB.batch([
-            env.DB.prepare(
-                `INSERT OR REPLACE INTO team_app_installs (group_id, listing_id, widget_id, installed_by_user_id)
-                 VALUES (?, ?, ?, ?)`
-            ).bind(session.group_id, listingId, widgetId, session.user_id),
-            env.DB.prepare(
-                `UPDATE app_store_listings SET installs = installs + 1 WHERE id = ?`
-            ).bind(listingId)
-        ]);
+        if (!Number.isInteger(widgetId) || widgetId <= 0) {
+            return json({ error: 'Could not create installed widget.' }, { status: 500 });
+        }
+        try {
+            await env.DB.batch([
+                env.DB.prepare(
+                    `INSERT INTO team_app_installs (group_id, listing_id, widget_id, installed_by_user_id)
+                     VALUES (?, ?, ?, ?)`
+                ).bind(session.group_id, listingId, widgetId, session.user_id),
+                env.DB.prepare(
+                    `UPDATE app_store_listings SET installs = installs + 1 WHERE id = ?`
+                ).bind(listingId)
+            ]);
+        } catch (err) {
+            await env.DB.prepare(`DELETE FROM team_widgets WHERE id = ? AND group_id = ?`)
+                .bind(widgetId, session.group_id).run().catch(() => {});
+            if (String(err?.message || '').toLowerCase().includes('unique')) {
+                return json({ error: 'This app is already installed on your team dashboard.', already_installed: true }, { status: 409 });
+            }
+            throw err;
+        }
 
         await writeAuditLog(env, session, 'app_installed', `@${session.username} installed "${title}" from App Store.`);
 
@@ -192,20 +204,7 @@ async function handlePost(request, env) {
         ).bind(session.group_id, listingId).all();
         let targetIds = (trackedRes.results || []).map((r) => Number(r.widget_id)).filter((n) => n > 0);
 
-        if (!targetIds.length) {
-            // Fallback for legacy apps installed before team_app_installs existed (only if not owned as custom widget)
-            const item = await env.DB.prepare(`SELECT title_ciphertext, category FROM app_store_listings WHERE id = ?`).bind(listingId).first();
-            if (item) {
-                const title = (await tryDecryptField(item.title_ciphertext, keysByVersion, STORE_AAD, '')).trim();
-                const widgetCat = mapListingToWidgetCategory(item.category);
-                if (title) {
-                    const legacyRes = await env.DB.prepare(
-                        `SELECT id FROM team_widgets WHERE group_id = ? AND LOWER(TRIM(title)) = LOWER(TRIM(?)) AND UPPER(TRIM(category)) = ?`
-                    ).bind(session.group_id, title, widgetCat).all();
-                    targetIds = (legacyRes.results || []).map((r) => Number(r.id)).filter((n) => n > 0);
-                }
-            }
-        }
+        // Only delete widgets explicitly tracked in team_app_installs to avoid removing unrelated custom team widgets.
 
         const stmts = targetIds.map((wid) =>
             env.DB.prepare(`DELETE FROM team_widgets WHERE id = ? AND group_id = ?`).bind(wid, session.group_id)

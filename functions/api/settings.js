@@ -13,8 +13,10 @@ import {
     readJson,
     mapDbError,
     cleanString,
+    cleanFilename,
     isValidIsoDate,
     cleanTime24,
+    sanitizeRichHtml,
     todayIsoUtc,
     decodeNotebookBody,
     DEFAULT_GROQ_MODEL,
@@ -47,7 +49,7 @@ const EXPORT_MODULES = [
     'team_inventory'
 ];
 
-const MAX_IMPORT_JSON_BYTES = 5_242_880; // 5 MB
+const MAX_IMPORT_JSON_BYTES = 5_600_000; // 5 MB export + wrapper overhead
 
 function groqAad(groupId) {
     return `secret:${groupId}:groq`;
@@ -415,6 +417,24 @@ async function handleAudit(env, session) {
     return json({ logs });
 }
 
+async function runBatched(db, stmts, chunkSize = 50) {
+    let changes = 0;
+    for (let i = 0; i < stmts.length; i += chunkSize) {
+        const res = await db.batch(stmts.slice(i, i + chunkSize));
+        for (const r of res || []) changes += Number(r?.meta?.changes || 0);
+    }
+    return changes;
+}
+
+function safeInt(v, min, max, fallback) {
+    if (v === null || v === undefined || v === '') return fallback;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+const ALLOWED_FRC_TAGS = new Set(['auto', 'teleop', 'endgame', 'defense', 'reliability', 'intake', 'shooter', 'drive', 'climb', 'notes']);
+
 async function handleImport(env, session, payload) {
     await ensureAllModuleTables(env);
     const data = payload?.data && typeof payload.data === 'object' ? payload.data : payload;
@@ -433,36 +453,42 @@ async function handleImport(env, session, payload) {
         team_inventory: 0
     };
 
-    // Notebooks (additive)
+    // Notebooks (additive, HTML sanitized before encryption)
     if (Array.isArray(data.notebooks)) {
         const nbAad = `nb:${gid}:${session.user_id}`;
         const allowedCats = new Set(['GENERAL', 'BUILD', 'CAD', 'CODE', 'OUTREACH', 'STRATEGY', 'TESTING']);
+        const stmts = [];
         for (const n of data.notebooks.slice(0, 100)) {
             const title = cleanString(n?.title, 120);
             const rawBody = typeof n?.body === 'string' ? n.body : '';
             if (!title || !rawBody.trim()) continue;
             const entryDate = isValidIsoDate(n.entry_date) ? n.entry_date : todayIsoUtc();
             const cat = allowedCats.has(String(n.category || '').toUpperCase()) ? String(n.category).toUpperCase() : 'GENERAL';
-            const bodyPayload = n.body_html
-                ? `DOC_V2:${JSON.stringify({ format: 'html', html: String(n.body_html).slice(0, 32_000), text: rawBody.slice(0, 16_000) })}`
-                : rawBody.slice(0, 16_000);
+            let bodyPayload = rawBody.slice(0, 16_000);
+            if (typeof n.body_html === 'string' && n.body_html.trim()) {
+                const { html: cleanHtml, tooLong } = sanitizeRichHtml(n.body_html, 64_000);
+                if (!tooLong && cleanHtml.trim()) {
+                    bodyPayload = `DOC_V2:${JSON.stringify({ format: 'html', html: cleanHtml, text: rawBody.slice(0, 16_000) })}`;
+                }
+            }
             const [tCt, bCt] = await Promise.all([
                 encryptField(title, activeAesKey, { keyVersion: activeVersion, aad: nbAad }),
                 encryptField(bodyPayload, activeAesKey, { keyVersion: activeVersion, aad: nbAad })
             ]);
-            const tags = Array.isArray(n.tags) ? n.tags.slice(0, 8).map((t) => String(t).slice(0, 24)) : [];
-            await env.DB.prepare(
+            const tags = Array.isArray(n.tags) ? n.tags.slice(0, 8).map((t) => cleanString(String(t), 24)).filter(Boolean) : [];
+            stmts.push(env.DB.prepare(
                 `INSERT INTO notebook_entries (group_id, entry_date, category, title_ciphertext, body_ciphertext, tags_json, is_pinned, author_user_id, last_edited_by_user_id, revision, encryption_key_version)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
-            ).bind(gid, entryDate, cat, tCt, bCt, JSON.stringify(tags), n.is_pinned ? 1 : 0, session.user_id, session.user_id, activeVersion).run();
-            imported.notebooks++;
+            ).bind(gid, entryDate, cat, tCt, bCt, JSON.stringify(tags), n.is_pinned ? 1 : 0, session.user_id, session.user_id, activeVersion));
         }
+        imported.notebooks = await runBatched(env.DB, stmts);
     }
 
     // Calendar events (additive)
     if (Array.isArray(data.team_calendar_events)) {
         const calAad = `cal:${gid}`;
         const allowedCats = new Set(['BUILD', 'COMPETITION', 'OUTREACH', 'DEADLINE', 'MEETING', 'OTHER']);
+        const stmts = [];
         for (const e of data.team_calendar_events.slice(0, 200)) {
             const title = cleanString(e?.title, 120);
             if (!title || !isValidIsoDate(e.event_date)) continue;
@@ -474,25 +500,26 @@ async function handleImport(env, session, payload) {
                 e.location ? encryptField(cleanString(e.location, 120), activeAesKey, { keyVersion: activeVersion, aad: calAad }) : null,
                 e.notes ? encryptField(cleanString(e.notes, 1000), activeAesKey, { keyVersion: activeVersion, aad: calAad }) : null
             ]);
-            await env.DB.prepare(
+            stmts.push(env.DB.prepare(
                 `INSERT INTO team_calendar_events (group_id, event_date, start_time, end_time, category, title_ciphertext, location_ciphertext, notes_ciphertext, created_by_user_id, updated_by_user_id, encryption_key_version)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(gid, e.event_date, st, et, cat, tCt, lCt, nCt, session.user_id, session.user_id, activeVersion).run();
-            imported.team_calendar_events++;
+            ).bind(gid, e.event_date, st, et, cat, tCt, lCt, nCt, session.user_id, session.user_id, activeVersion));
         }
+        imported.team_calendar_events = await runBatched(env.DB, stmts);
     }
 
-    // Requisitions (additive)
+    // Requisitions (additive, NaN-safe integer parsing)
     if (Array.isArray(data.requisitions)) {
         const reqAad = `req:${gid}:${session.user_id}`;
         const allowedSubs = new Set(['GENERAL', 'DRIVETRAIN', 'INTAKE', 'OUTTAKE', 'AUTO', 'ELECTRICAL', 'TOOLS', 'OUTREACH']);
         const allowedSt = new Set(['DRAFT', 'REQUESTED', 'APPROVED', 'REJECTED', 'RECEIVED']);
+        const stmts = [];
         for (const r of data.requisitions.slice(0, 200)) {
             const itemName = cleanString(r?.item_name, 120);
             if (!itemName) continue;
-            const qty = Math.max(1, Math.min(10000, Math.floor(Number(r.quantity || 1))));
-            const unit = Math.max(0, Math.min(100000000, Math.floor(Number(r.unit_price_cents || 0))));
-            const ship = Math.max(0, Math.min(100000000, Math.floor(Number(r.shipping_tax_cents || 0))));
+            const qty = safeInt(r.quantity, 1, 10000, 1);
+            const unit = safeInt(r.unit_price_cents, 0, 100000000, 0);
+            const ship = safeInt(r.shipping_tax_cents, 0, 100000000, 0);
             const total = qty * unit + ship;
             const sub = allowedSubs.has(String(r.subsystem || '').toUpperCase()) ? String(r.subsystem).toUpperCase() : 'GENERAL';
             const status = allowedSt.has(String(r.status || '').toUpperCase()) ? String(r.status).toUpperCase() : 'DRAFT';
@@ -501,20 +528,22 @@ async function handleImport(env, session, payload) {
                 r.receipt_ref ? encryptField(cleanString(r.receipt_ref, 300), activeAesKey, { keyVersion: activeVersion, aad: reqAad }) : null,
                 r.notes ? encryptField(cleanString(r.notes, 1000), activeAesKey, { keyVersion: activeVersion, aad: reqAad }) : null
             ]);
-            await env.DB.prepare(
+            stmts.push(env.DB.prepare(
                 `INSERT INTO requisitions (group_id, item_name, vendor, sku, vendor_url_ciphertext, subsystem, quantity, unit_price_cents, shipping_tax_cents, total_cents, status, receipt_ref_ciphertext, notes_ciphertext, requester_user_id, approved_by_user_id, encryption_key_version)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(gid, itemName, cleanString(r.vendor, 80), cleanString(r.sku, 64), uCt, sub, qty, unit, ship, total, status, recCt, nCt, session.user_id, ['APPROVED', 'REJECTED', 'RECEIVED'].includes(status) ? session.user_id : null, activeVersion).run();
-            imported.requisitions++;
+            ).bind(gid, itemName, cleanString(r.vendor, 80), cleanString(r.sku, 64), uCt, sub, qty, unit, ship, total, status, recCt, nCt, session.user_id, ['APPROVED', 'REJECTED', 'RECEIVED'].includes(status) ? session.user_id : null, activeVersion));
         }
+        imported.requisitions = await runBatched(env.DB, stmts);
     }
 
-    // TeamCode files (skips duplicate filenames)
+    // TeamCode files (skips duplicate/traversal filenames)
     if (Array.isArray(data.team_code_files)) {
         const tcAad = `tc:${gid}`;
         const allowedLangs = new Set(['java', 'python', 'js', 'ts', 'html', 'css', 'json', 'cpp', 'md', 'text']);
         for (const f of data.team_code_files.slice(0, 100)) {
-            const filename = cleanString(f?.filename, 120);
+            const rawName = String(f?.filename || '');
+            if (rawName.includes('..') || rawName.includes('\\') || rawName.startsWith('/')) continue;
+            const filename = cleanFilename(rawName);
             if (!filename) continue;
             const exists = await env.DB.prepare(`SELECT id FROM team_code_files WHERE group_id = ? AND filename = ? COLLATE NOCASE`).bind(gid, filename).first();
             if (exists) continue;
@@ -525,31 +554,38 @@ async function handleImport(env, session, payload) {
                  VALUES (?, ?, ?, ?, 1, ?, ?, ?)`
             ).bind(gid, filename, lang, ct, session.user_id, session.user_id, activeVersion).run();
             const fid = Number(ins.meta?.last_row_id);
-            await env.DB.prepare(
-                `INSERT INTO team_code_versions (file_id, group_id, revision, content_ciphertext, commit_note, author_user_id, encryption_key_version)
-                 VALUES (?, ?, 1, ?, 'Imported from backup', ?, ?)`
-            ).bind(fid, gid, ct, session.user_id, activeVersion).run();
-            imported.team_code_files++;
+            if (fid > 0) {
+                await env.DB.prepare(
+                    `INSERT INTO team_code_versions (file_id, group_id, revision, content_ciphertext, commit_note, author_user_id, encryption_key_version)
+                     VALUES (?, ?, 1, ?, 'Imported from backup', ?, ?)`
+                ).bind(fid, gid, ct, session.user_id, activeVersion).run();
+                imported.team_code_files++;
+            }
         }
     }
 
-    // FRC Notes (dedupes by client_id)
+    // FRC Notes (dedupes by client_id, allowlists tags & bounds length)
     if (Array.isArray(data.frc_notes)) {
         const aad = `frcnotes:${gid}`;
+        const stmts = [];
         for (const n of data.frc_notes.slice(0, 200)) {
             const teamNum = Number(n?.team_number);
             const noteText = cleanString(n?.note, 500);
             if (!Number.isInteger(teamNum) || teamNum <= 0 || teamNum > 99999 || !noteText) continue;
             const ct = await encryptField(noteText, activeAesKey, { keyVersion: activeVersion, aad });
             const clientId = typeof n.client_id === 'string' && /^[A-Za-z0-9_-]{6,80}$/.test(n.client_id) ? n.client_id : null;
-            const tags = Array.isArray(n.tags) ? n.tags.slice(0, 10) : [];
-            const ins = await env.DB.prepare(
+            const tags = Array.isArray(n.tags)
+                ? [...new Set(n.tags.map((t) => cleanString(String(t), 24).toLowerCase()).filter((t) => ALLOWED_FRC_TAGS.has(t)))].slice(0, 8)
+                : [];
+            let tagsJson = JSON.stringify(tags);
+            if (tagsJson.length > 400) tagsJson = '[]';
+            stmts.push(env.DB.prepare(
                 `INSERT INTO frc_notes (group_id, team_number, match_number, tags_json, note_ciphertext, pinned, client_id, created_by_user_id, encryption_key_version)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(group_id, client_id) WHERE client_id IS NOT NULL DO NOTHING`
-            ).bind(gid, teamNum, cleanString(n.match_number, 24), JSON.stringify(tags), ct, n.pinned ? 1 : 0, clientId, session.user_id, activeVersion).run();
-            if (ins.meta?.changes) imported.frc_notes++;
+            ).bind(gid, teamNum, cleanString(n.match_number, 24), tagsJson, ct, n.pinned ? 1 : 0, clientId, session.user_id, activeVersion));
         }
+        imported.frc_notes = await runBatched(env.DB, stmts);
     }
 
     // Tasks (additive)
@@ -558,6 +594,7 @@ async function handleImport(env, session, payload) {
         const allowedSubs = new Set(['GENERAL', 'DRIVETRAIN', 'INTAKE', 'OUTTAKE', 'AUTO', 'CAD', 'CODE', 'ELECTRICAL', 'STRATEGY', 'OUTREACH']);
         const allowedSt = new Set(['TODO', 'IN_PROGRESS', 'REVIEW', 'DONE']);
         const allowedPr = new Set(['LOW', 'MEDIUM', 'HIGH', 'URGENT']);
+        const stmts = [];
         for (const t of data.team_tasks.slice(0, 200)) {
             const title = cleanString(t?.title, 140);
             if (!title) continue;
@@ -569,33 +606,34 @@ async function handleImport(env, session, payload) {
             const st = allowedSt.has(String(t.status || '').toUpperCase()) ? String(t.status).toUpperCase() : 'TODO';
             const pr = allowedPr.has(String(t.priority || '').toUpperCase()) ? String(t.priority).toUpperCase() : 'MEDIUM';
             const due = isValidIsoDate(t.due_date) ? t.due_date : '';
-            await env.DB.prepare(
+            stmts.push(env.DB.prepare(
                 `INSERT INTO team_tasks (group_id, title_ciphertext, description_ciphertext, subsystem, status, priority, due_date, created_by_user_id, updated_by_user_id, revision, encryption_key_version)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
-            ).bind(gid, tCt, dCt, sub, st, pr, due, session.user_id, session.user_id, activeVersion).run();
-            imported.team_tasks++;
+            ).bind(gid, tCt, dCt, sub, st, pr, due, session.user_id, session.user_id, activeVersion));
         }
+        imported.team_tasks = await runBatched(env.DB, stmts);
     }
 
-    // Inventory (additive)
+    // Inventory (additive, NaN-safe integer parsing)
     if (Array.isArray(data.team_inventory)) {
         const invAad = `inv:${gid}`;
         const allowedCat = new Set(['PART', 'TOOL', 'BATTERY', 'ELECTRONICS', 'SAFETY', 'OTHER']);
         const allowedSt = new Set(['AVAILABLE', 'CHECKED_OUT', 'CHARGING', 'LOW_STOCK', 'MAINTENANCE']);
+        const stmts = [];
         for (const i of data.team_inventory.slice(0, 200)) {
             const itemName = cleanString(i?.item_name, 120);
             if (!itemName) continue;
             const cat = allowedCat.has(String(i.category || '').toUpperCase()) ? String(i.category).toUpperCase() : 'PART';
             const st = allowedSt.has(String(i.status || '').toUpperCase()) ? String(i.status).toUpperCase() : 'AVAILABLE';
-            const qty = Math.max(0, Math.min(100000, Math.floor(Number(i.quantity || 0))));
-            const minQty = Math.max(0, Math.min(100000, Math.floor(Number(i.min_quantity || 0))));
+            const qty = safeInt(i.quantity, 0, 100000, 0);
+            const minQty = safeInt(i.min_quantity, 0, 100000, 0);
             const nCt = i.notes ? await encryptField(cleanString(i.notes, 600), activeAesKey, { keyVersion: activeVersion, aad: invAad }) : null;
-            await env.DB.prepare(
+            stmts.push(env.DB.prepare(
                 `INSERT INTO team_inventory (group_id, item_name, category, sku, location, quantity, min_quantity, status, notes_ciphertext, updated_by_user_id, encryption_key_version)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(gid, itemName, cat, cleanString(i.sku, 64), cleanString(i.location, 80), qty, minQty, st, nCt, session.user_id, activeVersion).run();
-            imported.team_inventory++;
+            ).bind(gid, itemName, cat, cleanString(i.sku, 64), cleanString(i.location, 80), qty, minQty, st, nCt, session.user_id, activeVersion));
         }
+        imported.team_inventory = await runBatched(env.DB, stmts);
     }
 
     await writeAuditLog(env, session, 'data_imported', `@${session.username} imported backup (${Object.values(imported).reduce((a, b) => a + b, 0)} records).`);
@@ -679,15 +717,16 @@ async function handlePost(request, env) {
 
     if (action === 'update_groq_model') {
         const preferredModel = normalizeGroqModel(parsed.data.preferred_model || DEFAULT_GROQ_MODEL);
+        const { activeVersion } = await getAesKeys(env);
         await env.DB.prepare(
             `INSERT INTO team_secrets (
                 group_id, preferred_model, updated_by_user_id, encryption_key_version, updated_at
-             ) VALUES (?, ?, ?, 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+             ) VALUES (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
              ON CONFLICT(group_id) DO UPDATE SET
                 preferred_model = excluded.preferred_model,
                 updated_by_user_id = excluded.updated_by_user_id,
                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
-        ).bind(session.group_id, preferredModel, session.user_id).run();
+        ).bind(session.group_id, preferredModel, session.user_id, activeVersion).run();
 
         await writeAuditLog(env, session, 'groq_model_updated', `@${session.username} set default Groq model to ${preferredModel}.`);
         const groq = await getTeamSecretInfo(env, session.group_id);

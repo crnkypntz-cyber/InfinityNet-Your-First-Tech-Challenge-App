@@ -1670,7 +1670,11 @@
                 headers: authHeaders(false),
                 credentials: 'same-origin'
             });
-            const data = await res.json();
+            const data = (await res.json().catch(() => null)) || {};
+            if (res.status === 401 && typeof logoutOperatorSession === 'function') {
+                logoutOperatorSession(true);
+                return;
+            }
             if (!res.ok) {
                 setTbaConfigStatus(data.error || 'Could not load team TBA config.', true);
                 return;

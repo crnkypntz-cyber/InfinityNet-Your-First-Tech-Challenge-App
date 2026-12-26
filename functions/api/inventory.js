@@ -127,6 +127,9 @@ async function handlePost(request, env) {
     const aad = invAad(session.group_id);
 
     if (String(d.action || '').trim() === 'receive_from_requisition') {
+        if (!['CAPTAIN', 'ADMIN'].includes(session.role)) {
+            return json({ error: 'Only Team Captains and Admins can receive requisitions into inventory.' }, { status: 403 });
+        }
         await ensureModuleTables(env, 'requisitions');
         const reqId = Number(d.requisition_id);
         if (!Number.isInteger(reqId) || reqId <= 0) {
@@ -139,6 +142,18 @@ async function handlePost(request, env) {
         if (reqRow.status !== 'RECEIVED') {
             return json({ error: 'Only RECEIVED requisitions can be moved into inventory.' }, { status: 400 });
         }
+        if (reqRow.imported_to_inventory_at) {
+            return json({ error: 'This requisition has already been moved into inventory.' }, { status: 409 });
+        }
+
+        const claim = await env.DB.prepare(
+            `UPDATE requisitions
+             SET imported_to_inventory_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ? AND group_id = ? AND status = 'RECEIVED' AND imported_to_inventory_at IS NULL`
+        ).bind(reqId, session.group_id).run();
+        if (!claim.meta?.changes) {
+            return json({ error: 'This requisition has already been moved into inventory.' }, { status: 409 });
+        }
 
         const cat = reqRow.subsystem === 'TOOLS'
             ? 'TOOL'
@@ -146,15 +161,23 @@ async function handlePost(request, env) {
         const noteText = `Received from Requisition #${reqRow.id}${reqRow.vendor ? ` (${reqRow.vendor})` : ''}`;
         const notesCt = await encryptField(noteText, activeAesKey, { keyVersion: activeVersion, aad });
 
-        const ins = await env.DB.prepare(
-            `INSERT INTO team_inventory (
-                group_id, item_name, category, sku, location, quantity, min_quantity,
-                status, notes_ciphertext, updated_by_user_id, encryption_key_version
-             ) VALUES (?, ?, ?, ?, ?, ?, 0, 'AVAILABLE', ?, ?, ?)`
-        ).bind(
-            session.group_id, reqRow.item_name.slice(0, 120), cat, (reqRow.sku || '').slice(0, 64),
-            cleanString(d.location, 80), Number(reqRow.quantity || 1), notesCt, session.user_id, activeVersion
-        ).run();
+        let ins;
+        try {
+            ins = await env.DB.prepare(
+                `INSERT INTO team_inventory (
+                    group_id, item_name, category, sku, location, quantity, min_quantity,
+                    status, notes_ciphertext, updated_by_user_id, encryption_key_version
+                 ) VALUES (?, ?, ?, ?, ?, ?, 0, 'AVAILABLE', ?, ?, ?)`
+            ).bind(
+                session.group_id, reqRow.item_name.slice(0, 120), cat, (reqRow.sku || '').slice(0, 64),
+                cleanString(d.location, 80), Number(reqRow.quantity || 1), notesCt, session.user_id, activeVersion
+            ).run();
+        } catch (err) {
+            await env.DB.prepare(
+                `UPDATE requisitions SET imported_to_inventory_at = NULL WHERE id = ? AND group_id = ?`
+            ).bind(reqId, session.group_id).run().catch(() => {});
+            throw err;
+        }
         const id = Number(ins.meta?.last_row_id);
         const row = await fetchItemById(env, id, session.group_id);
         return json({ ok: true, id, item: row ? await formatItemRow(row, keysByVersion) : null }, { status: 201 });
@@ -235,6 +258,14 @@ async function handleUpdate(request, env) {
     let keyVer = existing.encryption_key_version;
 
     if (action === 'checkout') {
+        if (
+            existing.status === 'CHECKED_OUT' &&
+            existing.checked_out_by_user_id &&
+            Number(existing.checked_out_by_user_id) !== Number(session.user_id) &&
+            !['CAPTAIN', 'ADMIN'].includes(session.role)
+        ) {
+            return json({ error: 'This item is already checked out by another teammate.' }, { status: 409 });
+        }
         status = 'CHECKED_OUT';
         checkedOutBy = session.user_id;
     } else if (action === 'checkin') {
@@ -246,14 +277,28 @@ async function handleUpdate(request, env) {
             voltageMv = vm;
         } else if (d.voltage !== undefined && d.voltage !== null && d.voltage !== '') {
             const v = Number(d.voltage);
-            if (Number.isFinite(v) && v >= 0 && v <= 50) voltageMv = Math.round(v * 1000);
+            if (!Number.isFinite(v) || v < 0 || v > 50) {
+                return json({ error: 'voltage must be 0–50 V.' }, { status: 400 });
+            }
+            voltageMv = Math.round(v * 1000);
         }
     } else if (d.delta !== undefined) {
         const delta = strictInt(d.delta, -10_000, 10_000);
         if (delta === null) return json({ error: 'Invalid quantity delta.' }, { status: 400 });
-        quantity = Math.max(0, Math.min(100_000, quantity + delta));
-        if (status === 'AVAILABLE' && minQuantity > 0 && quantity <= minQuantity) status = 'LOW_STOCK';
-        else if (status === 'LOW_STOCK' && (minQuantity === 0 || quantity > minQuantity)) status = 'AVAILABLE';
+        await env.DB.prepare(
+            `UPDATE team_inventory
+             SET quantity = MAX(0, MIN(100000, quantity + ?)),
+                 status = CASE
+                     WHEN status = 'AVAILABLE' AND min_quantity > 0 AND MAX(0, MIN(100000, quantity + ?)) <= min_quantity THEN 'LOW_STOCK'
+                     WHEN status = 'LOW_STOCK' AND (min_quantity = 0 OR MAX(0, MIN(100000, quantity + ?)) > min_quantity) THEN 'AVAILABLE'
+                     ELSE status
+                 END,
+                 updated_by_user_id = ?,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ? AND group_id = ?`
+        ).bind(delta, delta, delta, session.user_id, id, session.group_id).run();
+        const refreshed = await fetchItemById(env, id, session.group_id);
+        return json({ ok: true, id, item: refreshed ? await formatItemRow(refreshed, keysByVersion) : null });
     } else {
         if (d.item_name !== undefined) {
             itemName = cleanString(d.item_name, 120);

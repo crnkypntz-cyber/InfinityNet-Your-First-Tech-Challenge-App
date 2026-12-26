@@ -159,8 +159,24 @@ function showHubToast(message, isWarning = false) {
     }, 3200);
 }
 
-function safeHexColor(val, fallback = '#10b981') {
-    const s = String(val || '').trim();
+async function safeParseJson(res) {
+    try {
+        return await res.json();
+    } catch {
+        return null;
+    }
+}
+
+function handleMaybe401(res) {
+    if (res && res.status === 401 && hubState.user) {
+        logoutOperatorSession(true);
+        return true;
+    }
+    return false;
+}
+
+function safeHexColor(raw, fallback = '#10b981') {
+    const s = String(raw || '').trim();
     return /^#[0-9a-f]{3,8}$/i.test(s) ? s : fallback;
 }
 
@@ -314,7 +330,7 @@ async function infinityApiFetch(url, options = {}) {
     const headers = Object.assign(getAuthHeaders(includeJson), options.headers || {});
     const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
     const ct = res.headers.get('content-type') || '';
-    const data = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
+    const data = ct.includes('application/json') ? ((await safeParseJson(res)) || {}) : {};
     if (res.status === 401 && !String(url).includes('/api/me')) {
         logoutOperatorSession(true);
     }
@@ -412,7 +428,7 @@ async function initOperatorAuth() {
             credentials: 'same-origin'
         });
         const contentType = res.headers.get('Content-Type') || '';
-        const data = contentType.includes('application/json') ? await res.json() : null;
+        const data = contentType.includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
 
         if (res.ok && data && data.authenticated && data.registered && data.user) {
             hubState.user = data.user;
@@ -499,10 +515,22 @@ function logoutOperatorSession(expired = false) {
     hubState.portfolios.dirty = false;
     hubState.requisitions.items = [];
     hubState.agent.tasks = [];
+    hubState.channels = [];
+    hubState.pit.widgets = [];
+    if (hubState.notebooks.searchTimer) { clearTimeout(hubState.notebooks.searchTimer); hubState.notebooks.searchTimer = null; }
+    if (typeof savedDocRange !== 'undefined') savedDocRange = null;
     teamCodeState.files = [];
     teamCodeState.activeFile = null;
     teamCodeState.versions = [];
+    teamCodeState.collaborators = [];
+    teamCodeState.conflict = null;
+    teamCodeState.previewingRev = null;
     calState.events = [];
+    appStoreCache.listings = [];
+    appStoreCache.isAdmin = false;
+    appStoreCache.canUninstall = false;
+    appStoreJustInstalledWidgetIds.clear();
+    appStoreLastInstalledListingId = null;
     installedWidgetsCache.clear();
     if (hubState.chatPollTimer) { clearInterval(hubState.chatPollTimer); hubState.chatPollTimer = null; }
     if (hubState.pit.timerInterval) { clearInterval(hubState.pit.timerInterval); hubState.pit.timerInterval = null; hubState.pit.timerRunning = false; }
@@ -569,7 +597,7 @@ async function submitOperatorAuthStep1(event) {
             body: JSON.stringify(payload)
         });
         const contentType = res.headers.get('Content-Type') || '';
-        const data = contentType.includes('application/json') ? await res.json() : null;
+        const data = contentType.includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
 
         if (!res.ok) {
             if (errBox) {
@@ -664,7 +692,7 @@ async function submitOperatorAuthStep2(event) {
             })
         });
         const contentType = res.headers.get('Content-Type') || '';
-        const data = contentType.includes('application/json') ? await res.json() : null;
+        const data = contentType.includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
 
         if (!res.ok) {
             if (errBox) {
@@ -1092,7 +1120,7 @@ async function submitScoutingLog() {
             return;
         }
         const ct = res.headers.get('content-type') || '';
-        const data = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
+        const data = ct.includes('application/json') ? ((await safeParseJson(res)) || {}) : {};
 
         if (res.status >= 400 && res.status < 500) {
             showHubToast(data.error || ('Validation error (HTTP ' + res.status + ')'), true);
@@ -1147,7 +1175,7 @@ async function loadScoutingLogs() {
             headers: getAuthHeaders(false),
             credentials: 'same-origin'
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Failed to load scouting logs');
 
         updateNetworkStatusUI(true);
@@ -1629,7 +1657,7 @@ async function postFieldStrategyToChat() {
                 body: messageBody.slice(0, 500)
             })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) {
             showHubToast(data.error || 'Could not send play note', true);
             return;
@@ -1702,7 +1730,7 @@ async function fetchFtcScoutData(event) {
 
     try {
         const res = await fetch('/api/ftcscout?team=' + encodeURIComponent(team) + '&season=' + encodeURIComponent(season));
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
 
         if (!res.ok) {
             container.innerHTML = '<div class="lg:col-span-12 liquid-glass p-6 text-center font-mono-tech text-xs text-rose-300 border-rose-500/40">' +
@@ -1905,7 +1933,7 @@ async function createSpecializedChannel(event) {
                 description: 'SUBTEAM'
             })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
 
         if (!res.ok) {
             showHubToast(data.error || 'Could not create channel', true);
@@ -1966,7 +1994,7 @@ async function submitChatPoll() {
                 poll: { question, options }
             })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) {
             showHubToast(data.error || 'Could not launch poll', true);
             return;
@@ -2043,7 +2071,7 @@ async function toggleChatPin(messageId) {
                 messageId
             })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) {
             showHubToast(data.error || 'Could not pin message', true);
             return;
@@ -2315,7 +2343,7 @@ async function loadChannelMessages(showFeedback = false) {
             headers: getAuthHeaders(false),
             credentials: 'same-origin'
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (seq !== hubState.chatLoadSeq || targetCh !== hubState.activeChannel) return;
 
         if (res.status === 401) {
@@ -2387,7 +2415,7 @@ async function sendChatMessage(event) {
             credentials: 'same-origin',
             body: JSON.stringify(payload)
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
 
         if (res.status === 401) {
             logoutOperatorSession();
@@ -2438,7 +2466,7 @@ async function confirmDeleteChatMessage(messageId) {
             headers: getAuthHeaders(false),
             credentials: 'same-origin'
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
 
         if (!res.ok) {
             showHubToast(data.error || 'Could not delete message', true);
@@ -2462,7 +2490,7 @@ async function refreshGroupRoster() {
             headers: getAuthHeaders(false),
             credentials: 'same-origin'
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (res.ok && Array.isArray(data.roster)) {
             hubState.roster = data.roster;
             if (data.team) hubState.team = data.team;
@@ -2603,7 +2631,7 @@ async function promoteOrDemoteOperator(targetUsername, newRole) {
                 role: newRole
             })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) {
             showHubToast(data.error || 'Could not update role', true);
             return;
@@ -2731,13 +2759,13 @@ async function loadCaptainAndPublicFeeds(showFeedback = false) {
         ]);
 
         if (capRes.ok) {
-            const capData = await capRes.json();
+            const capData = ((await safeParseJson(capRes)) || {});
             hubState.cachedCaptainFeed = Array.isArray(capData.messages) ? capData.messages : [];
             renderCaptainFeedList();
         }
 
         if (pubRes.ok) {
-            const pubData = await pubRes.json();
+            const pubData = ((await safeParseJson(pubRes)) || {});
             hubState.cachedPublicFeed = Array.isArray(pubData.messages) ? pubData.messages : [];
             renderPublicFeedList();
         }
@@ -2844,7 +2872,7 @@ async function postCaptainDirective(event) {
                 body
             })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) {
             showHubToast(data.error || 'Could not post Captain directive', true);
             return;
@@ -2881,7 +2909,7 @@ async function postPublicFeedUpdate(event) {
                 body
             })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) {
             showHubToast(data.error || 'Could not post to Public Feed', true);
             return;
@@ -3264,7 +3292,7 @@ async function loadNotebookEntries(showToast = false) {
             return;
         }
         const contentType = res.headers.get('Content-Type') || '';
-        const data = contentType.includes('application/json') ? await res.json() : null;
+        const data = contentType.includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok || !data) {
             showHubToast(data?.error || `Unable to load notebooks (HTTP ${res.status})`, true);
             return;
@@ -3425,14 +3453,23 @@ function sanitizeDocHtmlClient(rawHtml) {
                             child.setAttribute('rel', 'noopener noreferrer');
                         }
                     } else if (name === 'style') {
-                        // Only keep safe text-align / color / background-color
-                        const safe = attr.value.split(';')
-                            .map((s) => s.trim())
-                            .filter((s) => /^(text-align|color|background-color)\s*:/i.test(s))
-                            .join('; ');
-                        if (safe) child.setAttribute('style', safe);
+                        const safeDecls = [];
+                        for (const part of attr.value.split(';')) {
+                            const idx = part.indexOf(':');
+                            if (idx === -1) continue;
+                            const prop = part.slice(0, idx).trim().toLowerCase();
+                            const val = part.slice(idx + 1).trim();
+                            if (prop === 'text-align' && /^(left|center|right|justify)$/i.test(val)) {
+                                safeDecls.push('text-align: ' + val.toLowerCase());
+                            } else if ((prop === 'color' || prop === 'background-color') && /^(#[0-9a-f]{3,8}|rgba?\([0-9.,\s%]+\)|[a-z]{3,20})$/i.test(val)) {
+                                safeDecls.push(prop + ': ' + val);
+                            }
+                        }
+                        if (safeDecls.length) child.setAttribute('style', safeDecls.join('; '));
                         else child.removeAttribute('style');
-                    } else if (name !== 'target' && name !== 'rel') {
+                    } else if (child.tagName === 'A' && (name === 'target' || name === 'rel')) {
+                        // Allowed only on anchor elements
+                    } else {
                         child.removeAttribute(attr.name);
                     }
                 });
@@ -3616,7 +3653,7 @@ async function saveNotebookEntry(event) {
             return;
         }
         const contentType = res.headers.get('Content-Type') || '';
-        const data = contentType.includes('application/json') ? await res.json() : null;
+        const data = contentType.includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok) {
             if (errBox) {
                 errBox.textContent = data?.error || `Failed to save entry (HTTP ${res.status}).`;
@@ -3653,7 +3690,7 @@ async function togglePinNotebookEntry(id) {
             credentials: 'same-origin',
             body: JSON.stringify({ id: entry.id, is_pinned: !entry.is_pinned, expected_revision: entry.revision })
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok) {
             showHubToast(data?.error || 'Unable to update pin state.', true);
             return;
@@ -3679,7 +3716,7 @@ async function deleteNotebookEntry(id) {
             headers: getAuthHeaders(false),
             credentials: 'same-origin'
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok) {
             showHubToast(data?.error || 'Unable to delete entry.', true);
             return;
@@ -3830,7 +3867,7 @@ async function loadPortfolioDecks(showToast = false) {
             logoutOperatorSession();
             return;
         }
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok || !data) {
             showHubToast(data?.error || `Unable to load portfolios (HTTP ${res.status})`, true);
             return;
@@ -3876,7 +3913,7 @@ async function createNewPortfolioDeck() {
             credentials: 'same-origin',
             body: JSON.stringify({ title: 'Team ' + hubState.user.group_id + ' Portfolio', slides })
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok || !data?.deck) {
             showHubToast(data?.error || 'Could not create portfolio deck.', true);
             return;
@@ -4166,7 +4203,7 @@ async function importPortfolioJson(file) {
             credentials: 'same-origin',
             body: JSON.stringify({ title: String(parsed.title || file.name).slice(0, 120), slides: parsed.slides.slice(0, 50) })
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok || !data?.deck) { showHubToast(data?.error || 'Import failed.', true); return; }
         hubState.portfolios.decks.unshift(data.deck);
         hubState.portfolios.activeDeckId = data.deck.id;
@@ -4195,7 +4232,7 @@ async function saveCurrentPortfolioDeck() {
                 expected_revision: deck.revision
             })
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok || !data?.deck) {
             showHubToast(data?.error || `Save failed (HTTP ${res.status})`, true);
             return;
@@ -4228,7 +4265,7 @@ async function deleteCurrentPortfolioDeck() {
             headers: getAuthHeaders(false),
             credentials: 'same-origin'
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok) {
             showHubToast(data?.error || 'Could not delete deck.', true);
             return;
@@ -4389,7 +4426,7 @@ async function loadRequisitions(showToast = false) {
             credentials: 'same-origin'
         });
         if (res.status === 401) { logoutOperatorSession(); return; }
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok || !data) {
             showHubToast(data?.error || `Unable to load requisitions (HTTP ${res.status})`, true);
             return;
@@ -4425,7 +4462,14 @@ function openNewRequisitionForm() {
     document.getElementById('req-sku').value = '';
     document.getElementById('req-vendor-url').value = '';
     document.getElementById('req-subsystem').value = 'GENERAL';
-    document.getElementById('req-status-select').value = 'REQUESTED';
+    const _newStSel = document.getElementById('req-status-select');
+    const _isLead = hubState.user && ['CAPTAIN', 'ADMIN'].includes(hubState.user.role);
+    if (_newStSel) {
+        _newStSel.value = 'REQUESTED';
+        Array.from(_newStSel.options).forEach((o) => {
+            o.disabled = !_isLead && !['DRAFT', 'REQUESTED'].includes(o.value);
+        });
+    }
     document.getElementById('req-qty').value = '1';
     document.getElementById('req-unit-price').value = '0.00';
     document.getElementById('req-shipping').value = '0.00';
@@ -4500,7 +4544,7 @@ async function saveRequisitionItem(event) {
             credentials: 'same-origin',
             body: JSON.stringify(payload)
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok) {
             if (errBox) {
                 errBox.textContent = data?.error || `Failed to save request (HTTP ${res.status}).`;
@@ -4526,7 +4570,7 @@ async function setRequisitionStatus(id, status) {
             credentials: 'same-origin',
             body: JSON.stringify({ id, status })
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok) {
             showHubToast(data?.error || 'Could not update status.', true);
             return;
@@ -4552,7 +4596,7 @@ async function deleteRequisitionItem(id) {
             headers: getAuthHeaders(false),
             credentials: 'same-origin'
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok) {
             showHubToast(data?.error || 'Could not delete item.', true);
             return;
@@ -4643,16 +4687,25 @@ function renderRequisitionsUI() {
             ? '<a href="' + escapeHtml(it.vendor_url) + '" target="_blank" rel="noopener noreferrer" class="font-bold text-white hover:text-emerald-300 underline">' + escapeHtml(it.item_name) + '</a>'
             : '<span class="font-bold text-white">' + escapeHtml(it.item_name) + '</span>';
 
+        const rowId = Number(it.id);
+        const isOwner = hubState.user && Number(it.requester_user_id) === Number(hubState.user.id);
+        const canEditRow = isLeader || (isOwner && ['DRAFT', 'REQUESTED'].includes(it.status));
         const actions = [];
-        if (it.status === 'DRAFT') actions.push('<button type="button" onclick="setRequisitionStatus(' + it.id + ',\'REQUESTED\')" class="btn-glass px-2 py-1 text-[10px]">Submit</button>');
+        if (it.status === 'DRAFT' && (isOwner || isLeader)) actions.push('<button type="button" onclick="setRequisitionStatus(' + rowId + ',\'REQUESTED\')" class="btn-glass px-2 py-1 text-[10px]">Submit</button>');
         if (isLeader && it.status === 'REQUESTED') {
-            actions.push('<button type="button" onclick="setRequisitionStatus(' + it.id + ',\'APPROVED\')" class="btn-neon px-2 py-1 text-[10px]">Approve</button>');
-            actions.push('<button type="button" onclick="setRequisitionStatus(' + it.id + ',\'REJECTED\')" class="btn-glass px-2 py-1 text-[10px] text-rose-300">Reject</button>');
+            actions.push('<button type="button" onclick="setRequisitionStatus(' + rowId + ',\'APPROVED\')" class="btn-neon px-2 py-1 text-[10px]">Approve</button>');
+            actions.push('<button type="button" onclick="setRequisitionStatus(' + rowId + ',\'REJECTED\')" class="btn-glass px-2 py-1 text-[10px] text-rose-300">Reject</button>');
         }
-        if (isLeader && it.status === 'APPROVED') actions.push('<button type="button" onclick="setRequisitionStatus(' + it.id + ',\'RECEIVED\')" class="btn-glass px-2 py-1 text-[10px] text-cyan-300">Received</button>');
-        if (it.status === 'RECEIVED') actions.push('<button type="button" onclick="window.teamOps?.receiveRequisitionToInventory(' + it.id + ')" class="btn-glass px-2 py-1 text-[10px] text-emerald-300" title="Add to Team Inventory">&rarr; Inv</button>');
-        if (isLeader || canDelete) actions.push('<button type="button" onclick="editRequisitionItem(' + it.id + ')" class="btn-glass px-2 py-1 text-[10px]">Edit</button>');
-        if (canDelete) actions.push('<button type="button" onclick="deleteRequisitionItem(' + it.id + ')" class="btn-glass px-2 py-1 text-[10px] text-rose-300">&times;</button>');
+        if (isLeader && it.status === 'APPROVED') actions.push('<button type="button" onclick="setRequisitionStatus(' + rowId + ',\'RECEIVED\')" class="btn-glass px-2 py-1 text-[10px] text-cyan-300">Received</button>');
+        if (isLeader && it.status === 'RECEIVED') {
+            if (it.imported_to_inventory_at) {
+                actions.push('<span class="px-2 py-1 rounded border border-emerald-500/35 bg-emerald-500/10 font-mono-tech text-[10px] text-emerald-300">In Inv</span>');
+            } else {
+                actions.push('<button type="button" onclick="window.teamOps?.receiveRequisitionToInventory(' + rowId + ')" class="btn-glass px-2 py-1 text-[10px] text-emerald-300" title="Add to Team Inventory">&rarr; Inv</button>');
+            }
+        }
+        if (canEditRow) actions.push('<button type="button" onclick="editRequisitionItem(' + rowId + ')" class="btn-glass px-2 py-1 text-[10px]">Edit</button>');
+        if (canDelete) actions.push('<button type="button" onclick="deleteRequisitionItem(' + rowId + ')" class="btn-glass px-2 py-1 text-[10px] text-rose-300">&times;</button>');
 
         return '<tr class="hover:bg-white/5">' +
             '<td class="py-2.5 pr-3">' + nameHtml +
@@ -4681,7 +4734,7 @@ async function loadAgentStatus(showToast = false) {
     try {
         const res = await fetch('/api/agent', { headers: getAuthHeaders(false), credentials: 'same-origin' });
         if (res.status === 401) { logoutOperatorSession(); return; }
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok || !data) {
             if (badge) badge.textContent = 'Unavailable';
             showHubToast(data?.error || `Agent status error (HTTP ${res.status})`, true);
@@ -4726,7 +4779,7 @@ async function runAgentTask(event) {
             credentials: 'same-origin',
             body: JSON.stringify(payload)
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok) {
             if (errBox) {
                 errBox.textContent = data?.error || `Agent request failed (HTTP ${res.status}).`;
@@ -4780,7 +4833,7 @@ async function confirmPendingAgentAction(taskId, scope = 'agent', btnEl = null) 
             credentials: 'same-origin',
             body: JSON.stringify({ action: 'confirm_action', task_id: Number(taskId) })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Could not apply AI action');
         const targetTab = data.executed_action?.target_tab || 'dashboard';
         showHubToast(data.result || 'Changes applied!');
@@ -4815,7 +4868,7 @@ async function cancelPendingAgentAction(taskId, scope = 'agent', btnEl = null) {
             credentials: 'same-origin',
             body: JSON.stringify({ action: 'cancel_action', task_id: Number(taskId) })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Could not discard action');
         showHubToast('Discarded — no changes made');
         if (scope === 'dashboard' && dashArea) {
@@ -5071,10 +5124,11 @@ async function submitDashboardQuickMessage(e) {
                 group_id: hubState.user.group_id,
                 scope: 'group',
                 channel,
-                body
+                body,
+                skip_ai: getAiMode() !== 'ai'
             })
         });
-        const data = await res.json().catch(() => ({}));
+        const data = ((await safeParseJson(res)) || {});
         if (res.status === 401) {
             logoutOperatorSession();
             showHubToast('Session expired — please sign in again', true);
@@ -5238,7 +5292,7 @@ async function submitDashboardPrompt(e) {
             credentials: 'same-origin',
             body: JSON.stringify({ task_type: 'auto', prompt })
         });
-        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+        const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok) {
             area.innerHTML = `<div class="glass-well p-3.5 border-rose-500/40 text-xs text-rose-300 flex items-center justify-between gap-2">
                 <span>${escapeHtml(data?.error || `AI request failed (HTTP ${res.status})`)}</span>
@@ -5334,7 +5388,8 @@ function insertAtGroq() {
 async function loadTeamCodeFiles(showToast = false) {
     try {
         const res = await fetch('/api/teamcode', { headers: getAuthHeaders() });
-        const data = await res.json();
+        if (handleMaybe401(res)) return;
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Failed to load TeamCode');
         teamCodeState.files = data.files || [];
         renderTeamCodeFileList();
@@ -5379,7 +5434,7 @@ function renderTeamCodeFileList() {
 async function openTeamCodeFile(fileId) {
     try {
         const res = await fetch(`/api/teamcode?id=${encodeURIComponent(fileId)}`, { headers: getAuthHeaders() });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Failed to open file');
         teamCodeState.activeFile = data.file;
         teamCodeState.versions = data.versions || [];
@@ -5426,7 +5481,7 @@ async function openNewTeamCodePrompt() {
             headers: getAuthHeaders(true),
             body: JSON.stringify({ filename: filename.trim(), content: starter, commit_note: 'Created file' })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Create failed');
         await loadTeamCodeFiles(false);
         await openTeamCodeFile(data.id);
@@ -5448,7 +5503,7 @@ async function uploadTeamCodeFile(event) {
             headers: getAuthHeaders(true),
             body: JSON.stringify({ filename: file.name, content, commit_note: `Uploaded ${file.name}` })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (res.status === 409 || (existing && !res.ok)) {
             const target = existing || teamCodeState.files.find((f) => String(f.filename || '').toLowerCase() === file.name.toLowerCase());
             if (target) {
@@ -5469,7 +5524,7 @@ async function uploadTeamCodeFile(event) {
                         force: true
                     })
                 });
-                const putData = await putRes.json();
+                const putData = ((await safeParseJson(putRes)) || {});
                 if (!putRes.ok) throw new Error(putData.error || 'Revision upload failed');
                 await loadTeamCodeFiles(false);
                 await openTeamCodeFile(target.id);
@@ -5509,7 +5564,7 @@ async function saveActiveTeamCode(force = false) {
                 force
             })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (res.status === 409 && data.conflict) {
             teamCodeState.conflict = data;
             document.getElementById('teamcode-conflict-msg').textContent = data.error;
@@ -5567,7 +5622,7 @@ async function previewTeamCodeVersion(rev) {
     if (!teamCodeState.activeFile) return;
     try {
         const res = await fetch(`/api/teamcode?id=${teamCodeState.activeFile.id}&version=${rev}`, { headers: getAuthHeaders() });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Could not load version');
         const ed = document.getElementById('teamcode-editor');
         if (ed) { ed.value = data.version.content || ''; ed.readOnly = true; }
@@ -5631,7 +5686,7 @@ async function restoreTeamCodeVersion(rev) {
             headers: getAuthHeaders(true),
             body: JSON.stringify({ action: 'restore', file_id: teamCodeState.activeFile.id, version: rev })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Restore failed');
         await openTeamCodeFile(teamCodeState.activeFile.id);
         await loadTeamCodeFiles(false);
@@ -5660,7 +5715,7 @@ async function deleteActiveTeamCode() {
             method: 'DELETE',
             headers: getAuthHeaders()
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Delete failed');
         teamCodeState.activeFile = null;
         teamCodeState.versions = [];
@@ -5697,7 +5752,7 @@ async function sendTeamCodeHeartbeat() {
             headers: getAuthHeaders(true),
             body: JSON.stringify({ action: 'heartbeat', file_id: teamCodeState.activeFile.id, cursor_line: cursorLine })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) return;
         teamCodeState.collaborators = data.collaborators || [];
         renderTeamCodeCollaborators();
@@ -5850,7 +5905,7 @@ async function saveHtmlWidget() {
                 headers: getAuthHeaders(true),
                 body: JSON.stringify(body)
             });
-            const data = await res.json().catch(() => ({}));
+            const data = ((await safeParseJson(res)) || {});
             if (res.ok && data.widget) {
                 entry.remote_id = data.widget.id;
                 entry.updated_at = data.widget.updated_at || entry.updated_at;
@@ -5885,7 +5940,7 @@ async function saveHtmlWidget() {
 async function syncSharedTeamWidgets(showToast = false) {
     try {
         const res = await fetch('/api/widgets', { headers: getAuthHeaders() });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Sync failed');
         const remoteList = Array.isArray(data.widgets) ? data.widgets : [];
         const remoteMap = new Map(remoteList.map((rw) => [Number(rw.id), rw]));
@@ -5957,7 +6012,7 @@ async function deleteHtmlWidget(localId) {
             try {
                 const res = await fetch(`/api/widgets?id=${target.remote_id}`, { method: 'DELETE', headers: getAuthHeaders() });
                 if (!res.ok) {
-                    const errData = await res.json().catch(() => ({}));
+                    const errData = ((await safeParseJson(res)) || {});
                     showHubToast(errData?.error || 'Could not delete shared team copy', true);
                     return;
                 }
@@ -5992,7 +6047,7 @@ async function importLocalWidgetsJson(event) {
                     title: String(it.title).slice(0, 80),
                     description: String(it.description || '').slice(0, 200),
                     category: String(it.category || 'CUSTOM').toUpperCase(),
-                    accent: String(it.accent || '#10b981'),
+                    accent: safeHexColor(it.accent, '#10b981'),
                     html: String(it.html),
                     author_username: hubState.user?.username || 'import',
                     updated_at: new Date().toISOString()
@@ -6018,13 +6073,14 @@ function renderWidgetsGrid() {
     grid.innerHTML = '';
     widgets.forEach((w) => {
         const card = document.createElement('div');
+        const safeAccent = safeHexColor(w.accent, '#10b981');
         card.className = 'liquid-glass p-4 space-y-2.5';
-        card.style.borderColor = `${w.accent || '#10b981'}44`;
+        card.style.borderColor = `${safeAccent}44`;
 
         const header = document.createElement('div');
         header.className = 'flex items-start justify-between gap-2';
         header.innerHTML = `<div class="min-w-0">
-            <div class="font-mono-tech text-[10px]" style="color:${escapeHtml(w.accent || '#10b981')}">${escapeHtml(w.category || 'TOOL')} ${w.remote_id ? '· SHARED' : '· LOCAL'}</div>
+            <div class="font-mono-tech text-[10px]" style="color:${safeAccent}">${escapeHtml(w.category || 'TOOL')} ${w.remote_id ? '· SHARED' : '· LOCAL'}</div>
             <div class="font-bold text-white truncate">${escapeHtml(w.title)}</div>
             <div class="text-xs text-slate-400 truncate">${escapeHtml(w.description || `By @${w.author_username || 'local'}`)}</div>
         </div>`;
@@ -6076,7 +6132,8 @@ function renderWidgetsGrid() {
 async function loadTeamSettings(showToast = false) {
     try {
         const res = await fetch('/api/settings', { headers: getAuthHeaders() });
-        const data = await res.json();
+        if (handleMaybe401(res)) return;
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Could not load settings');
 
         const isAdmin = data.role === 'ADMIN';
@@ -6143,7 +6200,7 @@ async function saveTeamGroqKey(e) {
             headers: getAuthHeaders(true),
             body: JSON.stringify({ action: 'save_groq_key', api_key: apiKey, preferred_model: preferredModel })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Failed to save key');
         document.getElementById('settings-groq-key-input').value = '';
         showHubToast(data.message || 'Groq API key encrypted & saved');
@@ -6167,7 +6224,7 @@ async function deleteTeamGroqKey() {
             headers: getAuthHeaders(true),
             body: JSON.stringify({ action: 'delete_groq_key' })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Failed to remove key');
         showHubToast(data.message || 'Groq key removed');
         await loadTeamSettings(false);
@@ -6192,7 +6249,7 @@ async function exportTeamDataArchive() {
     try {
         const res = await fetch('/api/settings?action=export', { headers: getAuthHeaders() });
         if (!res.ok) {
-            const d = await res.json().catch(() => ({}));
+            const d = ((await safeParseJson(res)) || {});
             throw new Error(d.error || 'Export failed');
         }
         const blob = await res.blob();
@@ -6213,7 +6270,7 @@ async function deleteTeamData() {
             headers: getAuthHeaders(true),
             body: JSON.stringify({ action: 'delete_data', scope, module: mod, confirm: confirmText })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Deletion failed');
         document.getElementById('settings-delete-confirm').value = '';
         showHubToast(data.message || 'Data deleted');
@@ -6368,7 +6425,7 @@ async function launchPinnedSidebarApp(pinnedItem) {
     if (!cached) {
         try {
             const res = await fetch('/api/widgets', { headers: getAuthHeaders() });
-            const data = await res.json();
+            const data = ((await safeParseJson(res)) || {});
             if (res.ok && Array.isArray(data.widgets)) {
                 data.widgets.forEach((w) => installedWidgetsCache.set(Number(w.id), w));
                 cached = installedWidgetsCache.get(wid);
@@ -6461,6 +6518,10 @@ function suspendBackgroundAppIframes() {
 function resumeBackgroundAppIframes() {
     document.querySelectorAll('iframe.widget-iframe').forEach((f) => {
         f.style.visibility = '';
+        if (f.dataset.suspendedSrcdoc != null) {
+            f.srcdoc = f.dataset.suspendedSrcdoc;
+            delete f.dataset.suspendedSrcdoc;
+        }
     });
 }
 
@@ -6569,7 +6630,7 @@ async function loadDashboardInstalledApps() {
     if (!hubState.user) return;
     try {
         const res = await fetch('/api/widgets', { headers: getAuthHeaders() });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         const items = res.ok && Array.isArray(data.widgets) ? data.widgets : [];
 
         // Refresh widget cache and prune any unlinked sidebar pins
@@ -6714,7 +6775,7 @@ async function uninstallDashboardApp(widgetId, title, cardEl, btnEl) {
             method: 'DELETE',
             headers: getAuthHeaders()
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Uninstall failed');
         appStoreJustInstalledWidgetIds.delete(Number(widgetId));
         installedWidgetsCache.delete(Number(widgetId));
@@ -6779,7 +6840,8 @@ function exportCalendarIcs() {
 async function loadCalendarEvents(showToast = false) {
     try {
         const res = await fetch('/api/calendar', { headers: getAuthHeaders() });
-        const data = await res.json();
+        if (handleMaybe401(res)) return;
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Could not load calendar');
         calState.events = data.events || [];
         renderCalendarMonth();
@@ -6834,7 +6896,7 @@ function renderCalendarMonth() {
             upcoming.innerHTML = '<div class="text-xs text-slate-400">No events in this view. Click + Add Event or switch filter.</div>';
         } else {
             upcoming.innerHTML = filteredEvs.map(ev =>
-                `<button type="button" onclick="openCalendarEditor('${ev.event_date}', ${ev.id})" class="w-full text-left glass-well p-2.5 space-y-0.5 hover:border-emerald-400/50 transition">
+                `<button type="button" onclick="openCalendarEditor('${escapeHtml(String(ev.event_date || ''))}', ${Number(ev.id)})" class="w-full text-left glass-well p-2.5 space-y-0.5 hover:border-emerald-400/50 transition">
                     <div class="flex items-center justify-between font-mono-tech text-[10px]">
                         <span class="text-emerald-300 font-bold">${escapeHtml(ev.event_date)}${ev.start_time ? ' · ' + escapeHtml(ev.start_time) : ''}</span>
                         <span class="text-slate-400">${escapeHtml(ev.category)}</span>
@@ -6855,7 +6917,7 @@ function openCalendarEditor(dateStr = '', eventId = null) {
     document.getElementById('cal-event-id').value = existing ? String(existing.id) : '';
     document.getElementById('cal-editor-heading').textContent = existing ? '// EDIT TEAM EVENT' : '// NEW TEAM EVENT';
     document.getElementById('cal-title-input').value = existing?.title || '';
-    document.getElementById('cal-date-input').value = existing?.event_date || dateStr || new Date().toISOString().slice(0, 10);
+    document.getElementById('cal-date-input').value = existing?.event_date || dateStr || todayIsoLocal();
     document.getElementById('cal-start-input').value = existing?.start_time || '';
     document.getElementById('cal-end-input').value = existing?.end_time || '';
     document.getElementById('cal-category-input').value = existing?.category || 'BUILD';
@@ -6894,7 +6956,7 @@ async function saveCalendarEvent(e) {
             headers: getAuthHeaders(true),
             body: JSON.stringify(payload)
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Could not save event');
         closeCalendarEditor();
         await loadCalendarEvents(false);
@@ -6918,7 +6980,7 @@ async function deleteCalendarEvent() {
     if (!okConfirm) return;
     try {
         const res = await fetch(`/api/calendar?id=${encodeURIComponent(id)}`, { method: 'DELETE', headers: getAuthHeaders() });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Delete failed');
         closeCalendarEditor();
         await loadCalendarEvents(false);
@@ -6980,7 +7042,8 @@ async function loadAppStoreListings(showToast = false) {
     if (!grid) return;
     try {
         const res = await fetch('/api/appstore', { headers: getAuthHeaders() });
-        const data = await res.json();
+        if (handleMaybe401(res)) return;
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Could not load App Store');
         appStoreCache.listings = data.listings || [];
         appStoreCache.isAdmin = Boolean(data.is_admin);
@@ -7156,7 +7219,7 @@ async function publishToAppStore(e) {
             headers: getAuthHeaders(true),
             body: JSON.stringify(payload)
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Publish failed');
         document.getElementById('appstore-publish-form').reset();
         toggleAppStorePublisher(false);
@@ -7180,7 +7243,7 @@ async function installAppStoreListing(listingId, btnEl) {
             headers: getAuthHeaders(true),
             body: JSON.stringify({ action: 'install', listing_id: listingId })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Install failed');
         const appTitle = data.widget?.title || 'App';
         appStoreLastInstalledListingId = Number(listingId);
@@ -7217,7 +7280,7 @@ async function uninstallAppStoreListing(listingId, title, btnEl, cardEl) {
             headers: getAuthHeaders(true),
             body: JSON.stringify({ action: 'uninstall', listing_id: listingId })
         });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Uninstall failed');
         (data.removed_widget_ids || []).forEach((wid) => {
             appStoreJustInstalledWidgetIds.delete(Number(wid));
@@ -7249,7 +7312,7 @@ async function deleteAppStoreListing(listingId) {
     if (!okConfirm) return;
     try {
         const res = await fetch(`/api/appstore?id=${encodeURIComponent(listingId)}`, { method: 'DELETE', headers: getAuthHeaders() });
-        const data = await res.json();
+        const data = ((await safeParseJson(res)) || {});
         if (!res.ok) throw new Error(data.error || 'Delete failed');
         await loadAppStoreListings(false);
         showHubToast('Unpublished from App Store');

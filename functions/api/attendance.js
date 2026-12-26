@@ -146,12 +146,20 @@ async function handlePost(request, env) {
         const notes = cleanString(d.notes, 400);
         const notesCt = notes ? await encryptField(notes, activeAesKey, { keyVersion: activeVersion, aad }) : null;
 
-        const res = await env.DB.prepare(
-            `INSERT INTO team_attendance (
-                group_id, user_id, session_date, minutes, category, notes_ciphertext,
-                checked_in_at, status, logged_by_user_id, encryption_key_version
-             ) VALUES (?, ?, ?, 0, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'ACTIVE', ?, ?)`
-        ).bind(session.group_id, session.user_id, sessionDate, category, notesCt, session.user_id, activeVersion).run();
+        let res;
+        try {
+            res = await env.DB.prepare(
+                `INSERT INTO team_attendance (
+                    group_id, user_id, session_date, minutes, category, notes_ciphertext,
+                    checked_in_at, status, logged_by_user_id, encryption_key_version
+                 ) VALUES (?, ?, ?, 0, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'ACTIVE', ?, ?)`
+            ).bind(session.group_id, session.user_id, sessionDate, category, notesCt, session.user_id, activeVersion).run();
+        } catch (err) {
+            if (String(err?.message || '').toLowerCase().includes('unique')) {
+                return json({ error: 'You are already clocked in. Clock out first.' }, { status: 409 });
+            }
+            throw err;
+        }
 
         return json({ ok: true, id: Number(res.meta?.last_row_id), status: 'ACTIVE' }, { status: 201 });
     }

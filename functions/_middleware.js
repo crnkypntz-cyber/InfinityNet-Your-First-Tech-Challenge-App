@@ -2,13 +2,14 @@
 
 const CSP = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com",
+    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://static.cloudflareinsights.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com",
     "img-src 'self' data: https:",
-    "connect-src 'self'",
+    "connect-src 'self' https://cloudflareinsights.com",
     "object-src 'none'",
     "base-uri 'self'",
+    "form-action 'self'",
     "frame-ancestors 'none'"
 ].join('; ');
 
@@ -20,12 +21,16 @@ const STATIC_CSP = [
     "font-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
+    "form-action 'self'",
     "frame-ancestors 'none'"
 ].join('; ');
 
 export async function onRequest(context) {
     const { request, next, env } = context;
-    const pathname = new URL(request.url).pathname;
+    const rawPathname = new URL(request.url).pathname;
+    const pathname = rawPathname.length > 1 && rawPathname.endsWith('/')
+        ? rawPathname.slice(0, -1)
+        : rawPathname;
 
     // Never expose internal helper modules under /_lib
     if (pathname === '/_lib' || pathname.startsWith('/_lib/')) {
@@ -41,11 +46,6 @@ export async function onRequest(context) {
 
     const isApi = pathname.startsWith('/api/');
     const isRoboticsPage = pathname === '/robotics' || pathname.startsWith('/robotics/');
-    const isStaticHtmlPage =
-        pathname === '/' ||
-        pathname === '/index.html' ||
-        pathname === '/privacy.html' ||
-        pathname === '/terms.html';
 
     try {
         const response = await next();
@@ -56,7 +56,7 @@ export async function onRequest(context) {
 
         if (isRoboticsPage && contentType.includes('text/html')) {
             headers.set('Content-Security-Policy', CSP);
-        } else if (isStaticHtmlPage && contentType.includes('text/html')) {
+        } else if (!isApi && !isRoboticsPage && contentType.includes('text/html')) {
             headers.set('Content-Security-Policy', STATIC_CSP);
         }
         headers.set('X-Content-Type-Options', 'nosniff');

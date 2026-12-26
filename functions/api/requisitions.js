@@ -71,6 +71,7 @@ async function formatRow(row, keysByVersion) {
         requester_user_id: row.requester_user_id,
         requester_username: requesterUsername,
         approved_by_username: approvedByUsername,
+        imported_to_inventory_at: row.imported_to_inventory_at || null,
         created_at: row.created_at,
         updated_at: row.updated_at
     };
@@ -312,7 +313,11 @@ async function handleUpdate(request, env) {
         if (notesCt) keyVersion = activeVersion;
     }
 
-    const approvedByUserId = nextStatus !== existing.status && LEADER_STATUSES.has(nextStatus)
+    const costChanged = Number(quantity) !== Number(existing.quantity) ||
+        Number(unitPriceCents) !== Number(existing.unit_price_cents) ||
+        Number(shippingTaxCents) !== Number(existing.shipping_tax_cents);
+    const leaderModifiedFinalized = LEADER_STATUSES.has(nextStatus) && (nextStatus !== existing.status || costChanged);
+    const approvedByUserId = leaderModifiedFinalized
         ? session.user_id
         : (LEADER_STATUSES.has(nextStatus) ? existing.approved_by_user_id : null);
 
@@ -331,12 +336,13 @@ async function handleUpdate(request, env) {
         id, session.group_id
     ).run();
 
-    if (nextStatus !== existing.status && LEADER_STATUSES.has(nextStatus)) {
+    if (leaderModifiedFinalized) {
+        const auditAction = nextStatus !== existing.status ? `requisition_${nextStatus.toLowerCase()}` : 'requisition_adjusted';
         await writeAuditLog(
             env,
             session,
-            `requisition_${nextStatus.toLowerCase()}`,
-            `@${session.username} marked requisition #${id} ("${itemName}") as ${nextStatus}.`
+            auditAction,
+            `@${session.username} updated requisition #${id} ("${itemName}") — ${nextStatus}, $${(totalCents / 100).toFixed(2)}.`
         );
     }
 

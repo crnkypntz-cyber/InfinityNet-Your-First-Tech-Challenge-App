@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS messages (
     reactions_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(reactions_json) AND json_type(reactions_json) = 'object'),
     poll_ciphertext TEXT DEFAULT NULL CHECK (poll_ciphertext IS NULL OR poll_ciphertext GLOB 'v[0-9]*:*:*'),
     edited_at TEXT DEFAULT NULL,
+    is_ai_message INTEGER NOT NULL DEFAULT 0 CHECK (is_ai_message IN (0, 1)),
     encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
@@ -285,6 +286,7 @@ CREATE TABLE IF NOT EXISTS requisitions (
     notes_ciphertext TEXT DEFAULT NULL CHECK (notes_ciphertext IS NULL OR notes_ciphertext GLOB 'v[0-9]*:*:*'),
     requester_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     approved_by_user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
+    imported_to_inventory_at TEXT DEFAULT NULL,
     encryption_key_version INTEGER NOT NULL DEFAULT 1 CHECK (encryption_key_version >= 1),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
@@ -476,6 +478,9 @@ CREATE TABLE IF NOT EXISTS team_app_installs (
 CREATE INDEX IF NOT EXISTS idx_team_app_installs_group_listing
     ON team_app_installs(group_id, listing_id);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_team_app_installs_unique
+    ON team_app_installs(group_id, listing_id);
+
 -- ----------------------------------------------------------------------------
 -- 15. FRC_NOTES TABLE (QUICK FRC TEAM SCRATCHPAD, ENCRYPTED AT REST)
 -- Fast team scratchpad synced from offline localStorage queue.
@@ -574,6 +579,9 @@ CREATE TABLE IF NOT EXISTS team_attendance (
 
 CREATE INDEX IF NOT EXISTS idx_team_attendance_group_date
     ON team_attendance(group_id, session_date DESC, id DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_one_active
+    ON team_attendance(group_id, user_id) WHERE status = 'ACTIVE';
 
 -- ----------------------------------------------------------------------------
 -- 19. TEAM_INVENTORY TABLE (PARTS, TOOLS & BATTERY FLEET TRACKING)

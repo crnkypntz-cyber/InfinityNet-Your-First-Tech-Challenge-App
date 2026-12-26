@@ -85,10 +85,10 @@ async function resolveValidAssignee(env, groupId, rawAssigneeId) {
         return { ok: false, error: 'Invalid assignee_user_id.' };
     }
     const member = await env.DB.prepare(
-        `SELECT id FROM users WHERE id = ? AND group_id = ?`
+        `SELECT id FROM users WHERE id = ? AND group_id = ? AND COALESCE(is_active, 1) = 1`
     ).bind(id, groupId).first();
     if (!member) {
-        return { ok: false, error: 'Assignee not found in your team.' };
+        return { ok: false, error: 'Assignee not found or account is deactivated.' };
     }
     return { ok: true, id: member.id };
 }

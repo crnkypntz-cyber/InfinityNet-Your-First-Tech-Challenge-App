@@ -772,6 +772,7 @@
         }
         notify('Added received item to Inventory!', 'success');
         await loadInventory();
+        if (typeof window.loadRequisitions === 'function') window.loadRequisitions(false);
         loadDashboardPulse();
     }
 
@@ -903,10 +904,19 @@
     async function handleSaveTeamAdmin(ev) {
         ev.preventDefault();
         const name = $('admin-team-name-input')?.value.trim() || '';
-        const budgetStr = $('admin-team-budget-input')?.value.trim() || '0';
+        const budgetStr = $('admin-team-budget-input')?.value.trim() ?? '';
+        if (name && name.length < 2) {
+            notify('Team name must be at least 2 characters.', 'error');
+            return;
+        }
+        if (!name && budgetStr === '') {
+            notify('Enter a team name or season budget to save.', 'error');
+            return;
+        }
         const btn = $('admin-team-save-btn');
         if (btn) btn.disabled = true;
         try {
+            const savedParts = [];
             if (name.length >= 2) {
                 const nRes = await api('/api/settings', {
                     method: 'POST',
@@ -918,16 +928,20 @@
                 if (window.hubState?.team) window.hubState.team.name = name;
                 const pill = $('dash-team-pill');
                 if (pill && state.user) pill.textContent = `${state.user.group_id} // ${name.toUpperCase()}`;
+                savedParts.push('team name');
             }
-            const bRes = await api('/api/settings', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'update_budget', budget_dollars: budgetStr })
-            });
-            if (!bRes.ok) { notify(bRes.data?.error || 'Could not update budget.', 'error'); return; }
-            if (state.team) state.team.budget_cents = bRes.data?.budget_cents || 0;
-            if (window.hubState?.team) window.hubState.team.budget_cents = bRes.data?.budget_cents || 0;
-            notify('Team name and season budget saved.', 'success');
+            if (budgetStr !== '') {
+                const bRes = await api('/api/settings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'update_budget', budget_dollars: budgetStr })
+                });
+                if (!bRes.ok) { notify(bRes.data?.error || 'Could not update budget.', 'error'); return; }
+                if (state.team) state.team.budget_cents = bRes.data?.budget_cents || 0;
+                if (window.hubState?.team) window.hubState.team.budget_cents = bRes.data?.budget_cents || 0;
+                savedParts.push('season budget');
+            }
+            notify(`Saved ${savedParts.join(' and ')}.`, 'success');
             loadAuditLog();
         } finally {
             if (btn) btn.disabled = false;
@@ -1024,7 +1038,7 @@
         const file = ev.target?.files?.[0];
         if (!file) return;
         ev.target.value = '';
-        if (file.size > 5_242_880) {
+        if (file.size > 5_000_000) {
             notify('Archive must be 5 MB or smaller.', 'error');
             return;
         }
