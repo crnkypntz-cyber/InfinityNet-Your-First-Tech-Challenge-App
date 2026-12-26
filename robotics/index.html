@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-auth-state="checking">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -11,6 +11,20 @@
     <link rel="icon" type="image/png" href="/favicon.png">
     <link rel="apple-touch-icon" href="/favicon.png">
 
+    <!-- Shared Liquid Glass Stylesheet (loaded before Tailwind for zero-flash auth gate) -->
+    <link rel="stylesheet" href="/styles.css?v=20261226a">
+    <script>
+    (function () {
+        try {
+            var k = 'ftc_17034_session_token_v3';
+            var hasTok = Boolean(sessionStorage.getItem(k) || localStorage.getItem(k));
+            document.documentElement.dataset.authState = hasTok ? 'checking' : 'unauthenticated';
+        } catch (e) {
+            document.documentElement.dataset.authState = 'unauthenticated';
+        }
+    })();
+    </script>
+
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
 
@@ -18,9 +32,6 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
-
-    <!-- Shared Liquid Glass Stylesheet -->
-    <link rel="stylesheet" href="/styles.css?v=20261225a">
 </head>
 <body class="hacker-glass-body flex flex-col">
     <div class="fx-aurora" aria-hidden="true">
@@ -2719,7 +2730,16 @@
         </div>
     </div>
 
-    <div id="onboarding-modal" class="hidden fixed inset-0 z-[55] auth-fullscreen-backdrop" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <!-- Boot Screen while validating stored session token -->
+    <div id="auth-boot-screen" class="auth-boot-screen" role="status" aria-live="polite">
+        <div class="auth-boot-card">
+            <div class="auth-boot-spinner" aria-hidden="true"></div>
+            <div class="text-xs font-extrabold tracking-wider text-emerald-300 uppercase">INFINITY NET</div>
+            <div class="text-[11px] text-slate-300">Verifying encrypted session...</div>
+        </div>
+    </div>
+
+    <div id="onboarding-modal" class="fixed inset-0 z-[55] auth-fullscreen-backdrop" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
         <div class="auth-grid-overlay min-h-[100dvh] w-full flex items-center justify-center p-4 sm:p-8 lg:p-12">
             <div class="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
                 <!-- Left Hero Pitch -->
@@ -2767,15 +2787,20 @@
                             </button>
                         </div>
 
-                        <div id="onboarding-error" class="hidden glass-well p-3 font-mono-tech text-xs text-rose-300 border-rose-500/40"></div>
+                        <div id="onboarding-error" class="hidden glass-well p-3 font-mono-tech text-xs text-rose-300 border-rose-500/40" role="alert"></div>
+                        <div id="onboarding-retry-wrap" class="hidden">
+                            <button type="button" id="btn-retry-auth-session" onclick="retrySessionCheck()" class="btn-glass w-full py-2 font-mono-tech text-xs text-emerald-200 border-emerald-400/40">
+                                Retry Saved Session
+                            </button>
+                        </div>
 
                         <!-- Form 1: Step 1 Login OR Full Registration -->
-                        <form id="auth-step1-form" onsubmit="submitOperatorAuthStep1(event)" class="space-y-3">
+                        <form id="auth-step1-form" novalidate onsubmit="submitOperatorAuthStep1(event)" class="space-y-3">
                             <div>
                                 <label for="onboarding-group-input" class="block font-mono-tech text-[11px] text-emerald-300 mb-1">
                                     GROUP / TEAM CODE (e.g. 17034)
                                 </label>
-                                <input type="text" id="onboarding-group-input" minlength="2" maxlength="20" pattern="[A-Za-z0-9_\-]{2,20}" required value="17034" placeholder="17034" class="input-glass h-11 px-3.5 text-sm font-bold uppercase">
+                                <input type="text" id="onboarding-group-input" minlength="2" maxlength="20" pattern="[A-Za-z0-9_\-]{2,20}" required placeholder="17034" class="input-glass h-11 px-3.5 text-sm font-bold uppercase">
                             </div>
                             <div>
                                 <label for="onboarding-username-input" class="block font-mono-tech text-[11px] text-emerald-300 mb-1">
@@ -2797,13 +2822,19 @@
                                     <label for="onboarding-register-second-password" class="block font-mono-tech text-[11px] text-emerald-300 mb-1">
                                         2FA SECOND SECURITY PASSWORD (min 8 chars, must differ)
                                     </label>
-                                    <input type="password" id="onboarding-register-second-password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Enter 2FA secondary security password" class="input-glass h-11 px-3.5 text-sm font-bold">
+                                    <div class="relative">
+                                        <input type="password" id="onboarding-register-second-password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Enter 2FA secondary security password" class="input-glass h-11 px-3.5 pr-14 text-sm font-bold">
+                                        <button type="button" onclick="togglePasswordVisibility('onboarding-register-second-password', this)" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono-tech text-emerald-300/80 hover:text-white px-1.5 py-1">SHOW</button>
+                                    </div>
                                 </div>
                                 <div>
                                     <label for="onboarding-group-code-input" class="block font-mono-tech text-[11px] text-amber-300 mb-1">
                                         GROUP JOIN CODE (encrypted; 4–40 chars)
                                     </label>
-                                    <input type="password" id="onboarding-group-code-input" minlength="4" maxlength="40" autocomplete="off" placeholder="New group? Set join code. Joining? Enter it." class="input-glass h-11 px-3.5 text-sm font-bold">
+                                    <div class="relative">
+                                        <input type="password" id="onboarding-group-code-input" minlength="4" maxlength="40" autocomplete="off" placeholder="New group? Set join code. Joining? Enter it." class="input-glass h-11 px-3.5 pr-14 text-sm font-bold">
+                                        <button type="button" onclick="togglePasswordVisibility('onboarding-group-code-input', this)" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono-tech text-amber-300/80 hover:text-white px-1.5 py-1">SHOW</button>
+                                    </div>
                                     <p class="text-[10px] text-slate-400 mt-1">First person to claim a group name becomes <span class="text-amber-300 font-bold">ADMIN</span> and sets this encrypted join code.</p>
                                 </div>
                             </div>
@@ -2817,7 +2848,7 @@
                         </form>
 
                         <!-- Form 2: Step 2 of 2FA Login -->
-                        <form id="auth-step2-form" onsubmit="submitOperatorAuthStep2(event)" class="hidden space-y-4">
+                        <form id="auth-step2-form" novalidate onsubmit="submitOperatorAuthStep2(event)" class="hidden space-y-4">
                             <div class="glass-well p-3 font-mono-tech text-xs text-emerald-200 space-y-1">
                                 <div class="text-emerald-400 font-bold">STEP 1 VERIFIED</div>
                                 <div id="auth-2fa-identity-banner">Group 17034 // @operator</div>
@@ -2859,12 +2890,12 @@
     <div id="hub-toast-container" class="fixed bottom-4 right-4 z-[70] flex flex-col gap-2 pointer-events-none"></div>
 
     <!-- Robotics Hub Client Logic -->
-    <script src="/robotics/app.js?v=20261225a"></script>
+    <script src="/robotics/app.js?v=20261226a"></script>
     <!-- FRC Upgrade Module: Pit Kiosk DnD, Quick FRC Notes, FRC Stats Lookup -->
-    <script src="/robotics/frc-upgrade.js?v=20261225a"></script>
+    <script src="/robotics/frc-upgrade.js?v=20261226a"></script>
     <!-- Left Sidebar Navigation: Collapsible Sub-Menus & Mobile Drawer -->
-    <script src="/robotics/sidebar-nav.js?v=20261225a"></script>
+    <script src="/robotics/sidebar-nav.js?v=20261226a"></script>
     <!-- Team Operations Module: Tasks, Build Hours, Inventory, Security & Admin -->
-    <script src="/robotics/team-ops.js?v=20261225a"></script>
+    <script src="/robotics/team-ops.js?v=20261226a"></script>
 </body>
 </html>

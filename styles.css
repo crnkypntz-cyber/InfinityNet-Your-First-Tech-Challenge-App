@@ -2462,6 +2462,9 @@ nav {
 
 /* Full-screen stylized Sign-In / Sign-Up */
 .auth-fullscreen-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 55;
     background:
         radial-gradient(circle at 15% 20%, rgba(16, 185, 129, 0.22), transparent 45%),
         radial-gradient(circle at 85% 15%, rgba(34, 211, 238, 0.18), transparent 42%),
@@ -2472,6 +2475,75 @@ nav {
     width: 100%;
     overflow-y: auto;
     overscroll-behavior: contain;
+}
+
+/* Zero-flash auth gate: keep app shell completely hidden until auth succeeds */
+html:not([data-auth-state="authenticated"]) .hub-app-shell,
+html:not([data-auth-state="authenticated"]) #hub-sidebar-backdrop {
+    display: none !important;
+}
+
+html[data-auth-state="checking"],
+html[data-auth-state="checking"] body,
+html[data-auth-state="unauthenticated"],
+html[data-auth-state="unauthenticated"] body {
+    overflow: hidden !important;
+}
+
+.auth-boot-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 56;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 1.5rem;
+    background:
+        radial-gradient(circle at 15% 20%, rgba(16, 185, 129, 0.22), transparent 45%),
+        radial-gradient(circle at 85% 15%, rgba(34, 211, 238, 0.18), transparent 42%),
+        radial-gradient(circle at 50% 90%, rgba(167, 139, 250, 0.14), transparent 50%),
+        #040706;
+}
+
+html[data-auth-state="checking"] #auth-boot-screen {
+    display: flex !important;
+}
+
+html[data-auth-state="checking"] #onboarding-modal,
+html[data-auth-state="authenticated"] #onboarding-modal {
+    display: none !important;
+}
+
+html[data-auth-state="unauthenticated"] #onboarding-modal {
+    display: block !important;
+}
+
+.auth-boot-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 1.75rem 2.25rem;
+    border-radius: 1.15rem;
+    border: 1px solid rgba(52, 211, 153, 0.28);
+    background: rgba(8, 15, 13, 0.82);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+    text-align: center;
+    color: #e2f7ee;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.auth-boot-spinner {
+    width: 2rem;
+    height: 2rem;
+    border-radius: 9999px;
+    border: 2.5px solid rgba(52, 211, 153, 0.22);
+    border-top-color: #34d399;
+    animation: authSpin 0.8s linear infinite;
+}
+
+@keyframes authSpin {
+    to { transform: rotate(360deg); }
 }
 
 html:has(#onboarding-modal:not(.hidden)),

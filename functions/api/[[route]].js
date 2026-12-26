@@ -146,21 +146,35 @@ function publicUser(user) {
     };
 }
 
+async function fetchTeamSummary(env, groupId) {
+    const teamRow = await env.DB.prepare(
+        `SELECT id, name,
+                COALESCE(budget_cents, 0) AS budget_cents,
+                COALESCE(registration_locked, 0) AS registration_locked,
+                (join_code_blind_index IS NOT NULL) AS has_join_code
+         FROM teams WHERE id = ?`
+    ).bind(groupId).first();
+
+    return teamRow
+        ? {
+            id: teamRow.id,
+            name: teamRow.name,
+            budget_cents: Number(teamRow.budget_cents || 0),
+            registration_locked: Number(teamRow.registration_locked) === 1,
+            has_join_code: Boolean(teamRow.has_join_code)
+        }
+        : { id: groupId, name: `Team ${groupId}`, budget_cents: 0, registration_locked: false, has_join_code: false };
+}
+
 async function handleMeGet(request, env) {
     const session = await getSession(request, env);
     if (!session) {
         return json({ authenticated: false, registered: false });
     }
 
-    const [roster, teamRow, sessCountRow] = await Promise.all([
+    const [roster, team, sessCountRow] = await Promise.all([
         fetchRoster(env, session.group_id),
-        env.DB.prepare(
-            `SELECT id, name,
-                    COALESCE(budget_cents, 0) AS budget_cents,
-                    COALESCE(registration_locked, 0) AS registration_locked,
-                    (join_code_blind_index IS NOT NULL) AS has_join_code
-             FROM teams WHERE id = ?`
-        ).bind(session.group_id).first(),
+        fetchTeamSummary(env, session.group_id),
         env.DB.prepare(
             `SELECT COUNT(*) AS cnt FROM sessions
              WHERE user_id = ? AND revoked_at IS NULL
@@ -172,15 +186,7 @@ async function handleMeGet(request, env) {
         authenticated: true,
         registered: true,
         user: publicUser(session),
-        team: teamRow
-            ? {
-                id: teamRow.id,
-                name: teamRow.name,
-                budget_cents: Number(teamRow.budget_cents || 0),
-                registration_locked: Number(teamRow.registration_locked) === 1,
-                has_join_code: Boolean(teamRow.has_join_code)
-            }
-            : { id: session.group_id, name: `Team ${session.group_id}`, budget_cents: 0, registration_locked: false, has_join_code: false },
+        team,
         roster,
         active_sessions_count: Number(sessCountRow?.cnt || 1)
     });
@@ -399,8 +405,12 @@ async function handleMePost(request, env) {
                 is_active: true,
                 has_second_password: true
             };
-            const token = await createSessionToken(env, user, deviceLabel);
-            return json({ authenticated: true, registered: true, token, user }, { status: 201 });
+            const [token, team, roster] = await Promise.all([
+                createSessionToken(env, user, deviceLabel),
+                fetchTeamSummary(env, user.group_id),
+                fetchRoster(env, user.group_id)
+            ]);
+            return json({ authenticated: true, registered: true, token, user, team, roster }, { status: 201 });
         } catch (err) {
             return mapDbError(err, 'Registration');
         }
@@ -501,7 +511,7 @@ async function handleMePost(request, env) {
         const { hmacKey, keysByVersion } = await getCryptoKeys(env);
         const challenge = await verifyChallengeToken(challengeToken, hmacKey);
         if (!challenge) {
-            return json({ error: '2FA session expired. Please sign in again.' }, { status: 401 });
+            return json({ error: '2FA session expired. Please sign in again.', code: 'CHALLENGE_EXPIRED' }, { status: 401 });
         }
 
         const user = await env.DB.prepare(
@@ -545,7 +555,7 @@ async function handleMePost(request, env) {
                 .bind(newSecondHash, user.id)
                 .run();
             if (!upd.meta?.changes) {
-                return json({ error: '2FA session expired. Please sign in again.' }, { status: 401 });
+                return json({ error: '2FA session expired. Please sign in again.', code: 'CHALLENGE_EXPIRED' }, { status: 401 });
             }
         } else {
             const secondValid = await verifyPassword(secondPassword, user.second_password_hash);
@@ -554,13 +564,19 @@ async function handleMePost(request, env) {
             }
         }
 
-        const resolvedUsername = await resolveUsername(user.group_id, user.username, user.username_ciphertext, keysByVersion);
-        const token = await createSessionToken(env, user, deviceLabel);
+        const [resolvedUsername, token, team, roster] = await Promise.all([
+            resolveUsername(user.group_id, user.username, user.username_ciphertext, keysByVersion),
+            createSessionToken(env, user, deviceLabel),
+            fetchTeamSummary(env, user.group_id),
+            fetchRoster(env, user.group_id)
+        ]);
         return json({
             authenticated: true,
             registered: true,
             token,
-            user: publicUser({ ...user, username: resolvedUsername, has_second_password: true })
+            user: publicUser({ ...user, username: resolvedUsername, has_second_password: true }),
+            team,
+            roster
         });
     }
 

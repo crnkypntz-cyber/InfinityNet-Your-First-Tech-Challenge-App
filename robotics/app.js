@@ -6,6 +6,8 @@
 
 const OFFLINE_QUEUE_KEY = 'ftc_17034_d1_scouting_queue_v3';
 const SESSION_TOKEN_KEY = 'ftc_17034_session_token_v3';
+const LAST_GROUP_KEY = 'infinitynet_last_group_id_v1';
+const LAST_USER_KEY = 'infinitynet_last_username_v1';
 const PIT_LAYOUT_KEY_PREFIX = 'ftc_17034_pit_layout_v1';
 const PIT_STATE_KEY_PREFIX = 'ftc_17034_pit_state_v1';
 
@@ -49,6 +51,9 @@ const hubState = {
     nbSearchSeq: 0,
     isFlushingScoutingQueue: false,
     authMode: 'login',
+    authEpoch: 0,
+    authSubmitting: false,
+    isLoggingOut: false,
     pendingChallengeToken: null,
     activeTab: 'dashboard',
     activeChannel: '#general',
@@ -167,8 +172,8 @@ async function safeParseJson(res) {
     }
 }
 
-function handleMaybe401(res) {
-    if (res && res.status === 401 && hubState.user) {
+function handleMaybe401(res, reqEpoch = null) {
+    if (res && res.status === 401 && hubState.user && (reqEpoch === null || reqEpoch === hubState.authEpoch)) {
         logoutOperatorSession(true);
         return true;
     }
@@ -326,17 +331,151 @@ function getAuthHeaders(includeJson = false) {
 }
 
 async function infinityApiFetch(url, options = {}) {
+    const reqEpoch = hubState.authEpoch;
     const includeJson = Boolean(options.body && typeof options.body === 'string');
     const headers = Object.assign(getAuthHeaders(includeJson), options.headers || {});
     const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
     const ct = res.headers.get('content-type') || '';
     const data = ct.includes('application/json') ? ((await safeParseJson(res)) || {}) : {};
     if (res.status === 401 && !String(url).includes('/api/me')) {
-        logoutOperatorSession(true);
+        if (reqEpoch === hubState.authEpoch && hubState.user) {
+            logoutOperatorSession(true);
+        }
     }
     return { res, ok: res.ok, data };
 }
 window.infinityApiFetch = infinityApiFetch;
+
+function setAuthScreenState(state) {
+    const next = state === 'authenticated' || state === 'checking' ? state : 'unauthenticated';
+    document.documentElement.dataset.authState = next;
+    const modal = document.getElementById('onboarding-modal');
+    const boot = document.getElementById('auth-boot-screen');
+    if (modal) modal.classList.toggle('hidden', next !== 'unauthenticated');
+    if (boot) boot.classList.toggle('hidden', next !== 'checking');
+}
+
+function resetAuthPasswordVisibility() {
+    [
+        'onboarding-password-input',
+        'onboarding-2fa-password-input',
+        'onboarding-register-second-password',
+        'onboarding-group-code-input'
+    ].forEach((id) => {
+        const inp = document.getElementById(id);
+        if (!inp) return;
+        inp.type = 'password';
+        const btn = inp.parentElement?.querySelector('button');
+        if (btn && (btn.textContent === 'HIDE' || btn.textContent === 'SHOW')) {
+            btn.textContent = 'SHOW';
+        }
+    });
+}
+
+function buildDeviceLabel() {
+    try {
+        const ua = String(navigator.userAgent || '');
+        let browser = 'Browser';
+        if (/Edg\//i.test(ua)) browser = 'Edge';
+        else if (/OPR\//i.test(ua)) browser = 'Opera';
+        else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+        else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+        else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+
+        let os = 'Device';
+        if (/iPhone/i.test(ua)) os = 'iPhone';
+        else if (/iPad/i.test(ua)) os = 'iPad';
+        else if (/Android/i.test(ua)) os = 'Android';
+        else if (/Windows/i.test(ua)) os = 'Windows';
+        else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+        else if (/CrOS/i.test(ua)) os = 'ChromeOS';
+        else if (/Linux/i.test(ua)) os = 'Linux';
+
+        return `${browser} on ${os}`.slice(0, 60);
+    } catch {
+        return 'Browser session';
+    }
+}
+
+function saveLastLoginIdentity(groupId, username) {
+    try {
+        if (groupId) localStorage.setItem(LAST_GROUP_KEY, String(groupId).trim().toUpperCase());
+        if (username) localStorage.setItem(LAST_USER_KEY, String(username).trim());
+    } catch { /* ignore */ }
+}
+
+function prefillLastLoginIdentity() {
+    const groupInput = document.getElementById('onboarding-group-input');
+    const userInput = document.getElementById('onboarding-username-input');
+    let savedGroup = '';
+    let savedUser = '';
+    try {
+        savedGroup = localStorage.getItem(LAST_GROUP_KEY) || '';
+        savedUser = localStorage.getItem(LAST_USER_KEY) || '';
+    } catch { /* ignore */ }
+    if (groupInput && !String(groupInput.value || '').trim()) {
+        groupInput.value = savedGroup || '17034';
+    }
+    if (userInput && !String(userInput.value || '').trim() && savedUser) {
+        userInput.value = savedUser;
+    }
+}
+
+function showAuthError(message, { isNotice = false, showRetry = false } = {}) {
+    const errBox = document.getElementById('onboarding-error');
+    const retryWrap = document.getElementById('onboarding-retry-wrap');
+    if (errBox) {
+        errBox.textContent = String(message || '');
+        errBox.classList.toggle('text-rose-300', !isNotice);
+        errBox.classList.toggle('border-rose-500/40', !isNotice);
+        errBox.classList.toggle('text-amber-200', Boolean(isNotice));
+        errBox.classList.toggle('border-amber-400/50', Boolean(isNotice));
+        errBox.classList.toggle('hidden', !message);
+    }
+    if (retryWrap) {
+        retryWrap.classList.toggle('hidden', !showRetry);
+    }
+}
+
+function clearAuthError() {
+    showAuthError('', { isNotice: false, showRetry: false });
+}
+
+function focusAuthStep1Input() {
+    const groupInput = document.getElementById('onboarding-group-input');
+    const userInput = document.getElementById('onboarding-username-input');
+    const passInput = document.getElementById('onboarding-password-input');
+    setTimeout(() => {
+        if (groupInput && !groupInput.value.trim()) groupInput.focus();
+        else if (userInput && !userInput.value.trim()) userInput.focus();
+        else if (passInput) passInput.focus();
+    }, 0);
+}
+
+function resetTabPanelsToDashboardDom() {
+    hubState.activeTab = 'dashboard';
+    ALL_HUB_TABS.forEach((key) => {
+        const active = key === 'dashboard';
+        const viewEl = document.getElementById('hub-view-' + key);
+        const btnEl = document.getElementById('tab-btn-' + key);
+        if (viewEl) viewEl.classList.toggle('hidden', !active);
+        setButtonActiveNeon(btnEl, active);
+    });
+}
+
+function openAuthModalForSignIn(message = '', isNotice = false) {
+    setAuthModalMode('login');
+    prefillLastLoginIdentity();
+    if (message) showAuthError(message, { isNotice });
+    setAuthScreenState('unauthenticated');
+    focusAuthStep1Input();
+}
+
+function retrySessionCheck() {
+    clearAuthError();
+    return initOperatorAuth();
+}
+window.retrySessionCheck = retrySessionCheck;
 
 function updateUserHeaderBadges() {
     const subEl = document.getElementById('auth-user-subtitle');
@@ -361,6 +500,7 @@ function updateUserHeaderBadges() {
 function setAuthModalMode(mode) {
     hubState.authMode = mode === 'register' ? 'register' : 'login';
     hubState.pendingChallengeToken = null;
+    resetAuthPasswordVisibility();
 
     const titleEl = document.getElementById('auth-modal-title');
     const subEl = document.getElementById('auth-modal-subtitle');
@@ -372,9 +512,8 @@ function setAuthModalMode(mode) {
     const step1Form = document.getElementById('auth-step1-form');
     const step2Form = document.getElementById('auth-step2-form');
     const modeTabs = document.getElementById('auth-mode-tabs');
-    const errBox = document.getElementById('onboarding-error');
 
-    if (errBox) errBox.classList.add('hidden');
+    clearAuthError();
     if (modeTabs) modeTabs.classList.remove('hidden');
     if (step1Form) step1Form.classList.remove('hidden');
     if (step2Form) step2Form.classList.add('hidden');
@@ -411,183 +550,285 @@ function cancel2FAStep() {
 }
 
 async function initOperatorAuth() {
-    const showAuthModalWithError = (message) => {
+    const myEpoch = hubState.authEpoch;
+    const storedToken = getStoredSessionToken();
+
+    // Fast path: no stored session token — skip /api/me and show sign-in immediately with zero flash
+    if (!storedToken) {
         updateUserHeaderBadges();
         setAuthModalMode('login');
-        document.getElementById('onboarding-modal')?.classList.remove('hidden');
-        const errBox = document.getElementById('onboarding-error');
-        if (errBox && message) {
-            errBox.textContent = message;
-            errBox.classList.remove('hidden');
-        }
-    };
+        prefillLastLoginIdentity();
+        clearAuthError();
+        setAuthScreenState('unauthenticated');
+        focusAuthStep1Input();
+        return;
+    }
+
+    setAuthScreenState('checking');
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 12_000) : null;
 
     try {
         const res = await fetch('/api/me', {
             headers: getAuthHeaders(false),
-            credentials: 'same-origin'
+            credentials: 'same-origin',
+            signal: controller ? controller.signal : undefined
         });
+        if (myEpoch !== hubState.authEpoch) return;
+
         const contentType = res.headers.get('Content-Type') || '';
         const data = contentType.includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
+        if (myEpoch !== hubState.authEpoch) return;
 
         if (res.ok && data && data.authenticated && data.registered && data.user) {
             hubState.user = data.user;
             hubState.team = data.team || null;
             hubState.roster = Array.isArray(data.roster) ? data.roster : [];
+            saveLastLoginIdentity(data.user.group_id, data.user.username);
             applySavedUiPrefs();
             updateUserHeaderBadges();
             updateOfflineQueueBadge();
-            document.getElementById('onboarding-modal')?.classList.add('hidden');
-
+            renderDashboardHome();
             loadPitLayoutState();
             renderGroupRoster();
             renderPinnedSidebarApps();
+            setAuthScreenState('authenticated');
+
             window.frcUpgrade?.onAuthChange?.(hubState.user);
             window.teamOps?.onAuthChange?.(hubState.user, hubState.team, hubState.roster);
-            await Promise.all([
+            await Promise.allSettled([
                 loadScoutingLogs(),
                 loadChannelMessages(false),
                 loadCaptainAndPublicFeeds(false),
                 loadDashboardInstalledApps()
             ]);
+            if (myEpoch !== hubState.authEpoch) return;
             renderPitWidgets();
             await flushOfflineQueue(true);
+            if (myEpoch !== hubState.authEpoch) return;
             startChatPolling();
             return;
         }
 
-        if (!res.ok) {
-            const msg = data?.error ||
-                `Auth API unavailable (HTTP ${res.status}). Check Cloudflare Pages Functions, D1 binding "DB", and secrets.`;
-            updateNetworkStatusUI(false);
-            showAuthModalWithError(msg);
+        if (res.ok && data && !data.authenticated) {
+            clearSessionToken();
+            updateUserHeaderBadges();
+            setAuthModalMode('login');
+            prefillLastLoginIdentity();
+            setAuthScreenState('unauthenticated');
+            showAuthError('Your previous session expired — please sign in again.', { isNotice: true });
+            focusAuthStep1Input();
             return;
         }
 
-        if (!data) {
-            updateNetworkStatusUI(false);
-            showAuthModalWithError('Auth API returned non-JSON. Make sure /api/me is handled by Cloudflare Pages Functions.');
-            return;
-        }
-
+        const msg = !res.ok
+            ? (data?.error || `Auth API unavailable (HTTP ${res.status}). Check Cloudflare Pages Functions, D1 binding "DB", and secrets.`)
+            : 'Auth API returned non-JSON. Make sure /api/me is handled by Cloudflare Pages Functions.';
+        updateNetworkStatusUI(false);
+        updateUserHeaderBadges();
+        hubState.authSubmitting = false;
+        ['btn-complete-onboarding', 'btn-verify-2fa', 'auth-mode-login', 'auth-mode-register'].forEach((id) => {
+            const b = document.getElementById(id);
+            if (b) b.disabled = false;
+        });
+        setAuthModalMode('login');
+        prefillLastLoginIdentity();
+        setAuthScreenState('unauthenticated');
+        showAuthError(msg, { showRetry: true });
+    } catch (err) {
+        if (myEpoch !== hubState.authEpoch) return;
+        const isTimeout = err?.name === 'AbortError';
+        const subEl = document.getElementById('auth-user-subtitle');
+        if (subEl) subEl.textContent = isTimeout ? 'Session check timed out' : 'Offline mode: Unable to reach /api/me';
+        updateNetworkStatusUI(false);
         updateUserHeaderBadges();
         setAuthModalMode('login');
-        document.getElementById('onboarding-modal')?.classList.remove('hidden');
-    } catch {
-        const subEl = document.getElementById('auth-user-subtitle');
-        if (subEl) subEl.textContent = 'Offline mode: Unable to reach /api/me';
-        updateNetworkStatusUI(false);
-        showAuthModalWithError('Offline mode: Unable to reach /api/me. Verify your connection or Cloudflare Pages deployment.');
+        prefillLastLoginIdentity();
+        setAuthScreenState('unauthenticated');
+        showAuthError(
+            isTimeout
+                ? 'Session verification timed out. You can retry your saved session or sign in again.'
+                : 'Offline mode: Unable to reach /api/me. Verify your connection and retry.',
+            { showRetry: true }
+        );
+    } finally {
+        if (timeoutId) clearTimeout(timeoutId);
     }
 }
 
 function logoutOperatorSession(expired = false) {
-    const existingToken = getStoredSessionToken();
-    clearSessionToken();
-    if (existingToken) {
-        fetch('/api/me', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Session-Token': existingToken },
-            credentials: 'same-origin',
-            body: JSON.stringify({ step: 'logout' })
-        }).catch(() => {});
+    if (hubState.isLoggingOut) return;
+    if (expired && !hubState.user && !getStoredSessionToken()) return;
+
+    hubState.isLoggingOut = true;
+    hubState.authEpoch++;
+    try {
+        const existingToken = getStoredSessionToken();
+        clearSessionToken();
+        if (existingToken) {
+            fetch('/api/me', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Session-Token': existingToken },
+                credentials: 'same-origin',
+                body: JSON.stringify({ step: 'logout' })
+            }).catch(() => {});
+        }
+        hubState.user = null;
+        hubState.team = null;
+        hubState.roster = [];
+        hubState.cachedMessages = [];
+        hubState.cachedCaptainFeed = [];
+        hubState.cachedPublicFeed = [];
+        hubState.cachedScoutingLogs = [];
+        hubState.lastChatSignature = '';
+        hubState.pendingChallengeToken = null;
+        hubState.activeChannel = '#general';
+        hubState.replyTarget = null;
+        hubState.editingChatMsgId = null;
+        hubState.editingScoutId = null;
+        hubState.notebooks.entries = [];
+        hubState.notebooks.selectedId = null;
+        hubState.notebooks.editingId = null;
+        hubState.portfolios.decks = [];
+        hubState.portfolios.activeDeckId = null;
+        hubState.portfolios.undoStack = [];
+        hubState.portfolios.redoStack = [];
+        hubState.portfolios.dirty = false;
+        hubState.requisitions.items = [];
+        hubState.agent.tasks = [];
+        hubState.channels = [];
+        hubState.pit.widgets = [];
+        if (hubState.notebooks.searchTimer) { clearTimeout(hubState.notebooks.searchTimer); hubState.notebooks.searchTimer = null; }
+        if (typeof savedDocRange !== 'undefined') savedDocRange = null;
+        teamCodeState.files = [];
+        teamCodeState.activeFile = null;
+        teamCodeState.versions = [];
+        teamCodeState.collaborators = [];
+        teamCodeState.conflict = null;
+        teamCodeState.previewingRev = null;
+        calState.events = [];
+        appStoreCache.listings = [];
+        appStoreCache.isAdmin = false;
+        appStoreCache.canUninstall = false;
+        appStoreJustInstalledWidgetIds.clear();
+        appStoreLastInstalledListingId = null;
+        installedWidgetsCache.clear();
+        if (hubState.chatPollTimer) { clearInterval(hubState.chatPollTimer); hubState.chatPollTimer = null; }
+        if (hubState.pit.timerInterval) { clearInterval(hubState.pit.timerInterval); hubState.pit.timerInterval = null; hubState.pit.timerRunning = false; }
+        hubState.pit.kiosk = false;
+        document.body.classList.remove('pit-kiosk-active');
+        document.getElementById('pit-kiosk-exit-bar')?.classList.add('hidden');
+        closeAppFullscreen();
+        closePortfolioPresenter();
+        window.infinitySidebarNav?.setDrawerOpen?.(false);
+        resetTabPanelsToDashboardDom();
+
+        ['dash-installed-apps-grid', 'dash-roster-list', 'chat-messages-feed', 'captain-feed-list', 'public-feed-list', 'scouting-logs-list', 'notebook-list', 'req-table-body', 'teamcode-files-list', 'teamcode-versions-list', 'agent-tasks-list', 'appstore-grid', 'dash-ai-response-area'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.innerHTML = '';
+        });
+        renderPinnedSidebarApps();
+        updateUserHeaderBadges();
+        updateOfflineQueueBadge();
+        window.frcUpgrade?.onAuthChange?.(null);
+        window.teamOps?.onAuthChange?.(null, null, []);
+
+        const pass1 = document.getElementById('onboarding-password-input');
+        const pass2 = document.getElementById('onboarding-2fa-password-input');
+        const regPass2 = document.getElementById('onboarding-register-second-password');
+        const grpCode = document.getElementById('onboarding-group-code-input');
+        if (pass1) pass1.value = '';
+        if (pass2) pass2.value = '';
+        if (regPass2) regPass2.value = '';
+        if (grpCode) grpCode.value = '';
+        resetAuthPasswordVisibility();
+
+        setAuthModalMode('login');
+        prefillLastLoginIdentity();
+        setAuthScreenState('unauthenticated');
+        if (expired) {
+            showAuthError('Session expired — please sign in again.', { isNotice: true });
+            showHubToast('Session expired — please sign in again', true);
+        } else {
+            clearAuthError();
+        }
+        focusAuthStep1Input();
+    } finally {
+        hubState.isLoggingOut = false;
     }
-    hubState.user = null;
-    hubState.team = null;
-    hubState.roster = [];
-    hubState.cachedMessages = [];
-    hubState.cachedCaptainFeed = [];
-    hubState.cachedPublicFeed = [];
-    hubState.cachedScoutingLogs = [];
-    hubState.lastChatSignature = '';
-    hubState.pendingChallengeToken = null;
-    hubState.activeChannel = '#general';
-    hubState.replyTarget = null;
-    hubState.editingChatMsgId = null;
-    hubState.editingScoutId = null;
-    hubState.notebooks.entries = [];
-    hubState.notebooks.selectedId = null;
-    hubState.notebooks.editingId = null;
-    hubState.portfolios.decks = [];
-    hubState.portfolios.activeDeckId = null;
-    hubState.portfolios.undoStack = [];
-    hubState.portfolios.redoStack = [];
-    hubState.portfolios.dirty = false;
-    hubState.requisitions.items = [];
-    hubState.agent.tasks = [];
-    hubState.channels = [];
-    hubState.pit.widgets = [];
-    if (hubState.notebooks.searchTimer) { clearTimeout(hubState.notebooks.searchTimer); hubState.notebooks.searchTimer = null; }
-    if (typeof savedDocRange !== 'undefined') savedDocRange = null;
-    teamCodeState.files = [];
-    teamCodeState.activeFile = null;
-    teamCodeState.versions = [];
-    teamCodeState.collaborators = [];
-    teamCodeState.conflict = null;
-    teamCodeState.previewingRev = null;
-    calState.events = [];
-    appStoreCache.listings = [];
-    appStoreCache.isAdmin = false;
-    appStoreCache.canUninstall = false;
-    appStoreJustInstalledWidgetIds.clear();
-    appStoreLastInstalledListingId = null;
-    installedWidgetsCache.clear();
-    if (hubState.chatPollTimer) { clearInterval(hubState.chatPollTimer); hubState.chatPollTimer = null; }
-    if (hubState.pit.timerInterval) { clearInterval(hubState.pit.timerInterval); hubState.pit.timerInterval = null; hubState.pit.timerRunning = false; }
-    hubState.pit.kiosk = false;
-    document.body.classList.remove('pit-kiosk-active');
-    document.getElementById('pit-kiosk-exit-bar')?.classList.add('hidden');
-    closeAppFullscreen();
-    closePortfolioPresenter();
-    window.infinitySidebarNav?.setDrawerOpen?.(false);
-
-    ['dash-installed-apps-grid', 'dash-roster-list', 'chat-messages-feed', 'captain-feed-list', 'public-feed-list', 'scouting-logs-list', 'notebook-list', 'req-table-body', 'teamcode-files-list', 'teamcode-versions-list', 'agent-tasks-list', 'appstore-grid', 'dash-ai-response-area'].forEach((id) => {
-        const el = document.getElementById(id);
-        if (el) el.innerHTML = '';
-    });
-    renderPinnedSidebarApps();
-    updateUserHeaderBadges();
-    updateOfflineQueueBadge();
-    window.frcUpgrade?.onAuthChange?.(null);
-    window.teamOps?.onAuthChange?.(null, null, []);
-
-    const pass1 = document.getElementById('onboarding-password-input');
-    const pass2 = document.getElementById('onboarding-2fa-password-input');
-    const regPass2 = document.getElementById('onboarding-register-second-password');
-    const grpCode = document.getElementById('onboarding-group-code-input');
-    if (pass1) pass1.value = '';
-    if (pass2) pass2.value = '';
-    if (regPass2) regPass2.value = '';
-    if (grpCode) grpCode.value = '';
-
-    setAuthModalMode('login');
-    document.getElementById('onboarding-modal')?.classList.remove('hidden');
-    if (expired) showHubToast('Session expired — please sign in again', true);
 }
 
 async function submitOperatorAuthStep1(event) {
     event.preventDefault();
+    if (hubState.authSubmitting) return;
+
     const groupInput = document.getElementById('onboarding-group-input');
     const userInput = document.getElementById('onboarding-username-input');
     const passInput = document.getElementById('onboarding-password-input');
     const regSecondInput = document.getElementById('onboarding-register-second-password');
-    const errBox = document.getElementById('onboarding-error');
+    const groupCodeInput = document.getElementById('onboarding-group-code-input');
+    const loginTab = document.getElementById('auth-mode-login');
+    const regTab = document.getElementById('auth-mode-register');
     const btn = document.getElementById('btn-complete-onboarding');
 
     const groupId = String(groupInput?.value || '').trim().toUpperCase();
     const username = String(userInput?.value || '').trim();
     const password = String(passInput?.value || '');
     const secondPassword = String(regSecondInput?.value || '');
-
-    const groupCodeInput = document.getElementById('onboarding-group-code-input');
     const groupCode = String(groupCodeInput?.value || '').trim();
 
-    if (errBox) errBox.classList.add('hidden');
-    if (btn) btn.disabled = true;
+    if (groupInput) groupInput.value = groupId;
+    if (userInput) userInput.value = username;
+    if (groupCodeInput && groupCode) groupCodeInput.value = groupCode;
+
+    if (!/^[A-Za-z0-9_-]{2,20}$/.test(groupId)) {
+        showAuthError('Group Code must be 2–20 letters, numbers, _, or -.');
+        groupInput?.focus();
+        return;
+    }
+    if (!/^[A-Za-z0-9_-]{3,24}$/.test(username)) {
+        showAuthError('Username must be 3–24 letters, numbers, _, or -.');
+        userInput?.focus();
+        return;
+    }
+    const isRegister = hubState.authMode === 'register';
+    const minPrimary = isRegister ? 8 : 4;
+    if (password.length < minPrimary || password.length > 128) {
+        showAuthError(`Primary password must be ${minPrimary}–128 characters.`);
+        passInput?.focus();
+        return;
+    }
+    if (isRegister) {
+        if (secondPassword.length < 8 || secondPassword.length > 128) {
+            showAuthError('2FA second password must be 8–128 characters.');
+            regSecondInput?.focus();
+            return;
+        }
+        if (secondPassword === password) {
+            showAuthError('2FA second password must differ from your primary password.');
+            regSecondInput?.focus();
+            return;
+        }
+        if (groupCode && (groupCode.length < 4 || groupCode.length > 40)) {
+            showAuthError('Group Join Code must be 4–40 characters.');
+            groupCodeInput?.focus();
+            return;
+        }
+    }
+
+    const origBtnText = btn ? btn.textContent : '';
+    hubState.authSubmitting = true;
+    clearAuthError();
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = isRegister ? 'Creating 2FA Account...' : 'Verifying Credentials...';
+    }
+    if (loginTab) loginTab.disabled = true;
+    if (regTab) regTab.disabled = true;
 
     try {
-        const payload = hubState.authMode === 'register'
-            ? { step: 'register', groupId, username, password, secondPassword, groupCode }
+        const payload = isRegister
+            ? { step: 'register', groupId, username, password, secondPassword, groupCode, deviceLabel: buildDeviceLabel() }
             : { step: 'login_step1', groupId, username, password };
 
         const res = await fetch('/api/me', {
@@ -600,27 +841,23 @@ async function submitOperatorAuthStep1(event) {
         const data = contentType.includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
 
         if (!res.ok) {
-            if (errBox) {
-                errBox.textContent = data?.error || `Authentication failed (HTTP ${res.status}).`;
-                errBox.classList.remove('hidden');
-            }
+            showAuthError(data?.error || `Authentication failed (HTTP ${res.status}).`);
             return;
         }
         if (!data) {
-            if (errBox) {
-                errBox.textContent = 'Auth API returned a non-JSON response. Check Cloudflare Pages Functions.';
-                errBox.classList.remove('hidden');
-            }
+            showAuthError('Auth API returned a non-JSON response. Check Cloudflare Pages Functions.');
             return;
         }
 
         if (data.authenticated && data.token && data.user) {
-            await finalizeAuthenticatedSession(data.user, data.token, '2FA Account created! Welcome @' + data.user.username);
+            finalizeAuthenticatedSession(data, '2FA Account created! Welcome @' + data.user.username).catch(() => {});
             return;
         }
 
         if (data.requires2FA && data.challengeToken) {
             hubState.pendingChallengeToken = data.challengeToken;
+            saveLastLoginIdentity(data.groupId || groupId, data.username || username);
+            resetAuthPasswordVisibility();
             document.getElementById('auth-mode-tabs')?.classList.add('hidden');
             document.getElementById('auth-step1-form')?.classList.add('hidden');
             document.getElementById('auth-step2-form')?.classList.remove('hidden');
@@ -654,31 +891,50 @@ async function submitOperatorAuthStep1(event) {
                 pass2Input.value = '';
                 pass2Input.focus();
             }
+        } else {
+            showAuthError('Unexpected auth response. Please retry.');
         }
     } catch {
-        if (errBox) {
-            errBox.textContent = 'Network error while connecting to D1.';
-            errBox.classList.remove('hidden');
-        }
+        showAuthError('Network error while connecting to D1.');
     } finally {
-        if (btn) btn.disabled = false;
+        hubState.authSubmitting = false;
+        if (loginTab) loginTab.disabled = false;
+        if (regTab) regTab.disabled = false;
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = hubState.authMode === 'register' ? 'Create 2FA Account & Enter Hub ->' : 'Continue to 2FA Verification ->';
+        }
     }
 }
 
 async function submitOperatorAuthStep2(event) {
     event.preventDefault();
+    if (hubState.authSubmitting) return;
+
     const pass2Input = document.getElementById('onboarding-2fa-password-input');
-    const errBox = document.getElementById('onboarding-error');
     const btn = document.getElementById('btn-verify-2fa');
 
     const secondPassword = String(pass2Input?.value || '');
     if (!hubState.pendingChallengeToken) {
         cancel2FAStep();
+        showAuthError('2FA session expired — please enter your primary password again.', { isNotice: true });
+        document.getElementById('onboarding-password-input')?.focus();
+        return;
+    }
+    const minLen = Number(pass2Input?.minLength) || 4;
+    if (secondPassword.length < minLen || secondPassword.length > 128) {
+        showAuthError(`2FA security password must be ${minLen}–128 characters.`);
+        pass2Input?.focus();
         return;
     }
 
-    if (errBox) errBox.classList.add('hidden');
-    if (btn) btn.disabled = true;
+    const origBtnText = btn ? btn.textContent : '';
+    hubState.authSubmitting = true;
+    clearAuthError();
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Verifying 2FA & Unlocking...';
+    }
 
     try {
         const res = await fetch('/api/me', {
@@ -688,75 +944,106 @@ async function submitOperatorAuthStep2(event) {
             body: JSON.stringify({
                 step: 'login_step2',
                 challengeToken: hubState.pendingChallengeToken,
-                secondPassword
+                secondPassword,
+                deviceLabel: buildDeviceLabel()
             })
         });
         const contentType = res.headers.get('Content-Type') || '';
         const data = contentType.includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
 
         if (!res.ok) {
-            if (errBox) {
-                errBox.textContent = data?.error || `2FA verification failed (HTTP ${res.status}).`;
-                errBox.classList.remove('hidden');
+            const errMsg = data?.error || `2FA verification failed (HTTP ${res.status}).`;
+            const challengeExpired = data?.code === 'CHALLENGE_EXPIRED' || (res.status === 401 && /expired/i.test(errMsg));
+            if (challengeExpired) {
+                cancel2FAStep();
+                showAuthError('2FA session expired — please enter your primary password again.', { isNotice: true });
+                document.getElementById('onboarding-password-input')?.focus();
+                return;
             }
+            if (pass2Input) {
+                pass2Input.value = '';
+                pass2Input.focus();
+            }
+            showAuthError(errMsg);
             return;
         }
         if (!data) {
-            if (errBox) {
-                errBox.textContent = 'Auth API returned a non-JSON response. Check Cloudflare Pages Functions.';
-                errBox.classList.remove('hidden');
-            }
+            showAuthError('Auth API returned a non-JSON response. Check Cloudflare Pages Functions.');
             return;
         }
 
         if (data.authenticated && data.token && data.user) {
             hubState.pendingChallengeToken = null;
-            await finalizeAuthenticatedSession(
-                data.user,
-                data.token,
+            finalizeAuthenticatedSession(
+                data,
                 '2FA Verified // Group ' + data.user.group_id + ' (@' + data.user.username + ')'
-            );
-        } else if (errBox) {
-            errBox.textContent = data?.error || 'Unexpected auth response. Please retry.';
-            errBox.classList.remove('hidden');
+            ).catch(() => {});
+        } else {
+            showAuthError(data?.error || 'Unexpected auth response. Please retry.');
         }
     } catch {
-        if (errBox) {
-            errBox.textContent = 'Network error during 2FA verification.';
-            errBox.classList.remove('hidden');
-        }
+        showAuthError('Network error during 2FA verification.');
     } finally {
-        if (btn) btn.disabled = false;
+        hubState.authSubmitting = false;
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = origBtnText || 'Verify 2FA & Enter Infinity Net ->';
+        }
     }
 }
 
-async function finalizeAuthenticatedSession(user, token, toastMessage) {
+async function finalizeAuthenticatedSession(authData, toastMessage) {
+    hubState.authEpoch++;
+    const myEpoch = hubState.authEpoch;
+
+    const user = authData.user;
+    const token = authData.token;
     hubState.user = user;
+    hubState.team = authData.team || null;
+    hubState.roster = Array.isArray(authData.roster) ? authData.roster : [];
     hubState.activeChannel = '#general';
     hubState.replyTarget = null;
     hubState.lastChatSignature = '';
+
     const remember = document.getElementById('onboarding-remember-me')?.checked !== false;
     saveSessionToken(token, remember);
+    saveLastLoginIdentity(user.group_id, user.username);
 
-    document.getElementById('onboarding-modal')?.classList.add('hidden');
+    ['onboarding-password-input', 'onboarding-2fa-password-input', 'onboarding-register-second-password', 'onboarding-group-code-input'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+    });
+    resetAuthPasswordVisibility();
+    clearAuthError();
+
+    resetTabPanelsToDashboardDom();
     applySavedUiPrefs();
     updateUserHeaderBadges();
     updateOfflineQueueBadge();
+    renderDashboardHome();
+    loadPitLayoutState();
+    renderGroupRoster();
+    renderPinnedSidebarApps();
+    setAuthScreenState('authenticated');
     showHubToast(toastMessage);
 
-    loadPitLayoutState();
-    await refreshGroupRoster();
-    renderPinnedSidebarApps();
+    if (!authData.team || !Array.isArray(authData.roster)) {
+        await refreshGroupRoster();
+        if (myEpoch !== hubState.authEpoch) return;
+    }
+
     window.frcUpgrade?.onAuthChange?.(hubState.user);
     window.teamOps?.onAuthChange?.(hubState.user, hubState.team, hubState.roster);
-    await Promise.all([
+    await Promise.allSettled([
         loadScoutingLogs(),
         loadChannelMessages(false),
         loadCaptainAndPublicFeeds(false),
         loadDashboardInstalledApps()
     ]);
+    if (myEpoch !== hubState.authEpoch) return;
     renderPitWidgets();
     await flushOfflineQueue(true);
+    if (myEpoch !== hubState.authEpoch) return;
     startChatPolling();
 }
 
@@ -1067,7 +1354,7 @@ async function flushOfflineQueue(silent = false) {
 
 async function submitScoutingLog() {
     if (!hubState.user) {
-        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        openAuthModalForSignIn();
         showHubToast('Please sign in first', true);
         return;
     }
@@ -1631,7 +1918,7 @@ function renderFieldCanvas() {
 
 async function postFieldStrategyToChat() {
     if (!hubState.user) {
-        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        openAuthModalForSignIn();
         showHubToast('Sign in first to broadcast strategy', true);
         return;
     }
@@ -2382,7 +2669,7 @@ async function loadChannelMessages(showFeedback = false) {
 async function sendChatMessage(event) {
     event.preventDefault();
     if (!hubState.user) {
-        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        openAuthModalForSignIn();
         showHubToast('Please sign in first', true);
         return;
     }
@@ -2418,8 +2705,7 @@ async function sendChatMessage(event) {
         const data = ((await safeParseJson(res)) || {});
 
         if (res.status === 401) {
-            logoutOperatorSession();
-            showHubToast('Session expired — please sign in again', true);
+            logoutOperatorSession(true);
             return;
         }
 
@@ -3288,7 +3574,7 @@ async function loadNotebookEntries(showToast = false) {
             credentials: 'same-origin'
         });
         if (res.status === 401) {
-            logoutOperatorSession();
+            logoutOperatorSession(true);
             return;
         }
         const contentType = res.headers.get('Content-Type') || '';
@@ -3549,7 +3835,7 @@ function printCurrentNotebookDoc() {
 
 function startNewNotebookEntry() {
     if (!hubState.user) {
-        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        openAuthModalForSignIn();
         showHubToast('Please sign in first', true);
         return;
     }
@@ -3649,7 +3935,7 @@ async function saveNotebookEntry(event) {
             body: JSON.stringify(payload)
         });
         if (res.status === 401) {
-            logoutOperatorSession();
+            logoutOperatorSession(true);
             return;
         }
         const contentType = res.headers.get('Content-Type') || '';
@@ -3864,7 +4150,7 @@ async function loadPortfolioDecks(showToast = false) {
             credentials: 'same-origin'
         });
         if (res.status === 401) {
-            logoutOperatorSession();
+            logoutOperatorSession(true);
             return;
         }
         const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
@@ -3893,7 +4179,7 @@ async function loadPortfolioDecks(showToast = false) {
 
 async function createNewPortfolioDeck() {
     if (!hubState.user) {
-        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        openAuthModalForSignIn();
         showHubToast('Please sign in first', true);
         return;
     }
@@ -4425,7 +4711,7 @@ async function loadRequisitions(showToast = false) {
             headers: getAuthHeaders(false),
             credentials: 'same-origin'
         });
-        if (res.status === 401) { logoutOperatorSession(); return; }
+        if (res.status === 401) { logoutOperatorSession(true); return; }
         const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok || !data) {
             showHubToast(data?.error || `Unable to load requisitions (HTTP ${res.status})`, true);
@@ -4450,7 +4736,7 @@ function filterRequisitions(status) {
 
 function openNewRequisitionForm() {
     if (!hubState.user) {
-        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        openAuthModalForSignIn();
         showHubToast('Please sign in first', true);
         return;
     }
@@ -4733,7 +5019,7 @@ async function loadAgentStatus(showToast = false) {
     const badge = document.getElementById('agent-status-badge');
     try {
         const res = await fetch('/api/agent', { headers: getAuthHeaders(false), credentials: 'same-origin' });
-        if (res.status === 401) { logoutOperatorSession(); return; }
+        if (res.status === 401) { logoutOperatorSession(true); return; }
         const data = (res.headers.get('Content-Type') || '').includes('application/json') ? ((await safeParseJson(res)) || {}) : null;
         if (!res.ok || !data) {
             if (badge) badge.textContent = 'Unavailable';
@@ -5101,7 +5387,7 @@ function setAiMode(mode) {
 async function submitDashboardQuickMessage(e) {
     e.preventDefault();
     if (!hubState.user) {
-        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        openAuthModalForSignIn();
         showHubToast('Please sign in first', true);
         return;
     }
@@ -5130,8 +5416,7 @@ async function submitDashboardQuickMessage(e) {
         });
         const data = ((await safeParseJson(res)) || {});
         if (res.status === 401) {
-            logoutOperatorSession();
-            showHubToast('Session expired — please sign in again', true);
+            logoutOperatorSession(true);
             return;
         }
         if (!res.ok) throw new Error(data.error || 'Failed to send message');
@@ -5268,7 +5553,7 @@ async function submitDashboardPrompt(e) {
     e.preventDefault();
     if (getAiMode() !== 'ai') return;
     if (!hubState.user) {
-        document.getElementById('onboarding-modal')?.classList.remove('hidden');
+        openAuthModalForSignIn();
         showHubToast('Please sign in first', true);
         return;
     }
@@ -7356,11 +7641,19 @@ window.addEventListener('offline', () => {
     updateNetworkStatusUI(false);
 });
 
+window.addEventListener('storage', (ev) => {
+    if (ev.key !== SESSION_TOKEN_KEY) return;
+    if (!ev.newValue && hubState.user) {
+        logoutOperatorSession(false);
+    } else if (ev.newValue && !hubState.user) {
+        initOperatorAuth();
+    }
+});
+
 window.addEventListener('DOMContentLoaded', () => {
     applySavedUiPrefs();
     renderScoutControls();
     updateOfflineQueueBadge();
-    renderDashboardHome();
     const tcEditor = document.getElementById('teamcode-editor');
     if (tcEditor) {
         tcEditor.addEventListener('keydown', (e) => {

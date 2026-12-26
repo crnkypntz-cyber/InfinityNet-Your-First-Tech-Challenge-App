@@ -19,7 +19,7 @@ export const DERIVED_KEY_BITS = 256;
 export const ENVELOPE_REGEX = /^v\d+:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/;
 
 export const SESSION_TTL_SECONDS = 7 * 86_400; // 7 days
-export const CHALLENGE_TTL_SECONDS = 5 * 60; // 5 minutes
+export const CHALLENGE_TTL_SECONDS = 10 * 60; // 10 minutes
 
 export const MIN_PASSWORD_LEN = 8;
 export const LEGACY_MIN_PASSWORD_LEN = 4;
@@ -1274,20 +1274,17 @@ export async function createSessionToken(env, user, deviceLabel = '') {
     const tokenHash = await sha256Hex(token);
     const label = cleanString(deviceLabel, 60);
 
-    await env.DB.prepare(
-        `DELETE FROM sessions
-         WHERE user_id = ?
-           AND (expires_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now') OR revoked_at IS NOT NULL)`
-    )
-        .bind(user.id)
-        .run();
-
-    await env.DB.prepare(
-        `INSERT INTO sessions (id, token_hash, user_id, group_id, device_label, last_used_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))`
-    )
-        .bind(crypto.randomUUID(), tokenHash, user.id, user.group_id, label, `+${SESSION_TTL_SECONDS} seconds`)
-        .run();
+    await env.DB.batch([
+        env.DB.prepare(
+            `DELETE FROM sessions
+             WHERE user_id = ?
+               AND (expires_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now') OR revoked_at IS NOT NULL)`
+        ).bind(user.id),
+        env.DB.prepare(
+            `INSERT INTO sessions (id, token_hash, user_id, group_id, device_label, last_used_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))`
+        ).bind(crypto.randomUUID(), tokenHash, user.id, user.group_id, label, `+${SESSION_TTL_SECONDS} seconds`)
+    ]);
 
     return token;
 }
@@ -1351,8 +1348,11 @@ export async function getSession(request, env) {
     if (!Number.isFinite(lastUsedMs) || Date.now() - lastUsedMs > 15 * 60 * 1000) {
         try {
             await env.DB.prepare(
-                `UPDATE sessions SET last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`
-            ).bind(user.session_id).run();
+                `UPDATE sessions
+                 SET last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+                     expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)
+                 WHERE id = ?`
+            ).bind(`+${SESSION_TTL_SECONDS} seconds`, user.session_id).run();
         } catch {
             // Non-fatal
         }
